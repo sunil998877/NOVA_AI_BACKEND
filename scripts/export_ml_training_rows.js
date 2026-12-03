@@ -1,5 +1,3 @@
-// Builds training_rows.jsonl from live leads + their events.
-// Labels come from what actually happened (status, last channel, replies, clicks), not invented facts.
 import { writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";

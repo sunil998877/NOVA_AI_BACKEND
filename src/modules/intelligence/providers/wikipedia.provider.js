@@ -25,8 +25,6 @@ function brandLabel(host) {
     return String(host || "").split(".")[0];
 }
 
-// A reference entity is accepted only when its listed official website is the lead's domain,
-// or shares the brand label and the entity name matches the company name.
 export function matchesCompanyDomain({ officialSites, entityLabel, domain, companyName }) {
     const target = String(domain || "").toLowerCase().replace(/^www\./, "");
     if (!target) return false;
@@ -45,7 +43,6 @@ function officialSitesOf(entity) {
 
 const normName = (value) => String(value || "").toLowerCase().replace(/[^a-z0-9]/g, "");
 
-// Official website (Wikidata P856) of the entity whose label or alias is exactly the company name.
 export async function findOfficialWebsite(companyName) {
     const name = String(companyName || "").trim();
     if (name.length < 2) return null;
@@ -81,7 +78,7 @@ export async function findReferencePage(companyName, domain) {
         const extract = String(summary?.extract || "").replace(/\s+/g, " ").trim();
         if (!extract || summary?.type === "disambiguation") continue;
         return {
-            url: summary?.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${encodeURIComponent(title)}`,
+            url: summary?.content_urls?.desktop?.page || `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, "_"))}`,
             title: summary?.title || title,
             description: extract.slice(0, 400),
             siteName: "Wikipedia",

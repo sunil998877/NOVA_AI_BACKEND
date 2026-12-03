@@ -25,6 +25,7 @@ import { recoverDueSteps, enrollLead, executeStep } from "./cadence/cadence.serv
 import { withCycleLock } from "../queue/cache.service.js";
 import { isConsentGranted } from "./consent.service.js";
 import { enqueuePendingApproval, nextHoldUntil } from "./approvalQueue.service.js";
+import { storeOutreachDraft } from "./leadEmailDrafter.service.js";
 
 const SCHEDULER_LOCK_TTL_MS = 2 * 60 * 1000;
 
@@ -223,7 +224,6 @@ class AseScheduler {
             return { executed: false, reason: "Lead missing or action changed" };
         }
 
-        // Human-approved / forced EMAIL must not be hijacked by call-first cadence
         if (action === "EMAIL" && !force && !options.approved && !options.manual) {
             const rerouted = await startCallFirstCadence(workingLead);
             if (rerouted.handled) {
@@ -289,6 +289,21 @@ class AseScheduler {
             };
         }
 
+        if (action === "EMAIL" && !skipTiming && isCompanyResearchPending(workingLead)) {
+            return { executed: false, reason: "Company research still pending" };
+        }
+
+        if (action === "EMAIL" && !options.approved && !options.manual) {
+            const meta = workingLead.metadata && typeof workingLead.metadata === "object" ? workingLead.metadata : {};
+            const unsent = meta.outreach_email && !meta.outreach_email.sent_at ? meta.outreach_email : null;
+            if (!unsent?.subject || !(unsent.text || unsent.html)) {
+                await storeOutreachDraft(workingLead).catch((err) => {
+                    console.warn(`[ASE Scheduler] Could not draft email for lead ${workingLead.id}:`, err.message);
+                });
+                workingLead = await Lead.findById(workingLead.id, orgId) || workingLead;
+            }
+        }
+
         const dispatchGate = await applyOperatingModeGate(workingLead, action, {
             approved: Boolean(options.approved),
             manual: Boolean(options.manual),
@@ -300,10 +315,6 @@ class AseScheduler {
                 queued: Boolean(dispatchGate.queued),
                 approvalId: dispatchGate.approval?.id || null,
             };
-        }
-
-        if (action === "EMAIL" && !skipTiming && isCompanyResearchPending(workingLead)) {
-            return { executed: false, reason: "Company research still pending" };
         }
 
         const timeStr = workingLead.next_action_time ? new Date(workingLead.next_action_time).toISOString() : new Date().toISOString();
@@ -525,7 +536,9 @@ class AseScheduler {
                     execution_id: claim.executionId,
                 });
 
-                result = await emailAdapter.execute(workingLead, "SEND", { approved: Boolean(options.approved) });
+                result = await emailAdapter.execute(workingLead, "SEND", {
+                    approved: Boolean(options.approved || options.manual || dispatchGate.autoApproved),
+                });
 
                 if (result.reviewRequired) {
                     await AseExecution.complete(claim.executionId, "FAILED", { error: result.error });

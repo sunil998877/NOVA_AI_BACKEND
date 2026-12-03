@@ -53,7 +53,10 @@ export const listEnrollments = asyncHandler(async (req, res) => {
     const limit = Math.min(Number(req.query.limit) || 50, 100);
     const offset = Math.max(Number(req.query.offset) || 0, 0);
 
-    const enrollments = await FollowUpEnrollment.list(orgId, { status, limit, offset });
+    const [enrollments, total] = await Promise.all([
+        FollowUpEnrollment.list(orgId, { status, limit, offset }),
+        FollowUpEnrollment.count(orgId, { status }),
+    ]);
     const enriched = await Promise.all(
         enrollments.map(async (e) => {
             const lead = await Lead.findById(e.lead_id, orgId);
@@ -83,7 +86,16 @@ export const listEnrollments = asyncHandler(async (req, res) => {
             };
         })
     );
-    return res.status(200).json({ data: enriched });
+    return res.status(200).json({
+        data: enriched,
+        pagination: {
+            total,
+            limit,
+            offset,
+            page: Math.floor(offset / limit) + 1,
+            totalPages: Math.max(1, Math.ceil(total / limit)),
+        },
+    });
 });
 
 export const getEnrollment = asyncHandler(async (req, res) => {

@@ -44,7 +44,6 @@ function parseMetadata(lead) {
     }
 }
 
-/** Stable id for messages that arrive without a Message-ID so a retried webhook maps to the same row. */
 export function deriveMessageId({ messageId, from, subject, body, date, leadId } = {}) {
     const clean = String(messageId || "").trim();
     if (clean) return clean.slice(0, 255);
@@ -73,7 +72,6 @@ export async function classifyInboundReply(body, { subject = "", useModel = !isT
     return client ? classifyReplyIntentWithModel(body, { subject, client }) : classifyReplyIntent(body, { subject });
 }
 
-/** Records the inbound message exactly once. `duplicate: true` means this message was already processed. */
 export async function recordInboundReply({ lead, orgId, message, classification, match = {}, enrollment = null }) {
     const messageId = deriveMessageId({ ...message, leadId: lead.id });
     const recorded = await InboundEmail.recordOnce({
@@ -100,7 +98,6 @@ export async function recordInboundReply({ lead, orgId, message, classification,
     return { ...recorded, messageId, duplicate: !recorded.created };
 }
 
-/** Valid opt-out: suppress every channel immediately and cancel anything queued, including unsent reply drafts. */
 export async function applyOptOut(lead, orgId, { inboundId = null, reason = "Prospect opted out by email reply" } = {}) {
     if (lead.email) await Suppression.add(orgId, { type: "EMAIL", email: lead.email, reason: "UNSUBSCRIBE_REPLY" });
     if (lead.phone) await Suppression.add(orgId, { type: "PHONE", value: lead.phone, reason: "UNSUBSCRIBE_REPLY" });
@@ -131,7 +128,6 @@ async function buildDraftContext(lead, orgId, inboundId) {
     return { seller: sellerFactsFromPlaybook(playbook), research, history };
 }
 
-/** Creates the approval-queue draft for an inbound message (idempotent). Never sends. */
 export async function createReplyDraft({ lead, orgId, inbound, classification, client = undefined }) {
     if (classification.route === REPLY_ROUTES.SUPPRESS || classification.route === REPLY_ROUTES.NO_REPLY) {
         await InboundEmail.updateStatus(orgId, inbound.id, classification.route === REPLY_ROUTES.SUPPRESS ? "SUPPRESSED" : "NO_REPLY_NEEDED").catch(() => {});
@@ -201,10 +197,6 @@ export async function createReplyDraft({ lead, orgId, inbound, classification, c
     return result;
 }
 
-/**
- * Entry point for code paths that only have the reply payload (e.g. direct follow-up engine calls):
- * classifies, records once, applies opt-out, and queues a draft.
- */
 export async function ingestReply(lead, payload = {}, { enrollment = null, match = {} } = {}) {
     const orgId = Number(lead.organization_id || 1);
     const body = payload.replyText || payload.body || "";
@@ -234,7 +226,6 @@ export async function ingestReply(lead, payload = {}, { enrollment = null, match
 
 const INTEREST_INTENTS = new Set([REPLY_INTENTS.INTERESTED, REPLY_INTENTS.PRICING_QUERY, REPLY_INTENTS.PRODUCT_QUESTION]);
 
-/** A reply can open a meeting request or mark interest; it never marks a meeting booked. */
 async function applyReplyHandoff(lead, orgId, inbound, classification) {
     try {
         if (classification.intent === REPLY_INTENTS.MEETING_REQUEST) {
@@ -384,10 +375,6 @@ export async function rejectReplyDraft(orgId, draftId, user, { reason = "" } = {
     return updated;
 }
 
-/**
- * Sends an APPROVED draft once. The APPROVED -> SENDING compare-and-set means concurrent clicks or retries
- * cannot send twice; an ambiguous SMTP result is parked as SEND_UNKNOWN and needs an explicit confirmResend.
- */
 export async function sendReplyDraft(orgId, draftId, user, { confirmResend = false, deliver = unifiedDeliveryService.deliverSingle.bind(unifiedDeliveryService) } = {}) {
     const draft = await loadDraft(orgId, draftId);
     assertHumanReviewer(user, draft);

@@ -1,4 +1,3 @@
-﻿
 import { env } from "../config/env.js";
 import { deliverEmail } from "./deliveryChain.js";
 

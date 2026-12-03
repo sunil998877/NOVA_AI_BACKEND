@@ -129,7 +129,7 @@ export const holdById = asyncHandler(async (req, res) => {
         const existing = await AseApproval.findById(orgId, req.params.id);
         if (!existing) return res.status(404).json({ error: "Approval not found" });
         const approval = await reviewApprovalById(orgId, req.params.id, userId, APPROVAL_STATUSES.HELD);
-        // Also park outreach so the scheduler does not keep re-queueing
+
         await holdLeadApproval(orgId, existing.lead_id, userId).catch(() => {});
         return res.status(200).json({ success: true, data: approval });
     } catch (err) {

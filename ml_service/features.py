@@ -8,10 +8,8 @@ SCHEMA_PATH = ROOT / "src" / "models" / "ml" / "feature_schema.json"
 HIGH_INTENT = {"ENGAGED", "INTERESTED", "CALLBACK_SCHEDULED", "QUALIFIED"}
 ACTIONS = ("EMAIL", "CALL", "WAIT")
 
-
 def load_schema():
     return json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
-
 
 SCHEMA = load_schema()
 FEATURE_NAMES = list(SCHEMA["features"])
@@ -19,12 +17,10 @@ FEATURE_SCALES = dict(SCHEMA["scales"])
 FEATURE_SCHEMA_VERSION = SCHEMA["feature_schema_version"]
 ARCHITECTURE = SCHEMA["architecture"]
 
-
 def clip_scale(value, scale):
     number = float(value or 0)
     divisor = float(scale) if float(scale) > 0 else 1.0
     return min(1.0, max(0.0, number / divisor))
-
 
 def derive_signals(raw):
     email_attempts = float(raw.get("email_attempts", 0) or 0)
@@ -41,7 +37,6 @@ def derive_signals(raw):
         "high_intent": high_intent,
         "fatigue": min(1.0, (email_attempts / 3.0) * 0.6 + (voice_attempts / 2.0) * 0.4),
     }
-
 
 def normalize_raw(body):
     if hasattr(body, "model_dump"):
@@ -68,12 +63,10 @@ def normalize_raw(body):
     raw["fatigue"] = float(data["fatigue"]) if data.get("fatigue") is not None else signals["fatigue"]
     return raw
 
-
 def scale_vector(body):
     raw = normalize_raw(body)
     values = [clip_scale(raw[name], FEATURE_SCALES[name]) for name in FEATURE_NAMES]
     return np.array(values, dtype=np.float32).reshape(1, -1)
-
 
 def scale_row(raw):
     return scale_vector(raw).reshape(-1)

@@ -1,5 +1,6 @@
 import { validateEmailDraft } from "../emailQuality.service.js";
 import { guardReplyDraft } from "../replyDrafter.service.js";
+import { createChatCompletion } from "../../../controllers/OpenAI/client.js";
 import { CONVERSATION_STAGES, REPLY_STAGES } from "./communicationHistory.js";
 import { evidenceById, evidenceText } from "./researchContext.js";
 import { mentionedCapabilities, sellerFactsForGuard } from "./productKnowledge.js";
@@ -207,14 +208,16 @@ function scoreIndustryRelevance(body, context, warnings) {
 
 function scoreValueProposition(body, context, warnings) {
     const { knowledge, strategy } = context;
+    const professional = context.emailStyle === "professional";
     if (strategy.stage === CONVERSATION_STAGES.CALLBACK_ACKNOWLEDGE) return 15;
     const mentioned = mentionedCapabilities(body, knowledge).length;
     let score;
-    if (mentioned >= 1 && mentioned <= 3) score = 15;
+    if (professional && mentioned >= 1 && mentioned <= 6) score = 15;
+    else if (mentioned >= 1 && mentioned <= 3) score = 15;
     else if (mentioned === 4) score = 10;
     else if (mentioned >= 5) {
         warnings.push("FEATURE_DUMP");
-        score = 6;
+        score = professional ? 12 : 6;
     } else {
         score = [CONVERSATION_STAGES.ANSWER_QUESTION, CONVERSATION_STAGES.HANDLE_OBJECTION].includes(strategy.stage) ? 11 : 3;
         if (score === 3) warnings.push("NO_CLEAR_VALUE_PROPOSITION");
@@ -253,10 +256,19 @@ export function checkConversationAwareness(body, context) {
 
 function scoreNaturalLanguage(body, context, warnings) {
     let score = 10;
+    const professional = context.emailStyle === "professional";
     const lower = body.toLowerCase();
-    const cliches = CLICHES.filter((phrase) => lower.includes(phrase.toLowerCase()));
+    const allowedProfessionalPhrases = new Set([
+        "i hope you're doing well",
+        "i hope this email finds you well",
+    ]);
+    const cliches = CLICHES.filter((phrase) => {
+        const p = phrase.toLowerCase();
+        if (professional && allowedProfessionalPhrases.has(p)) return false;
+        return lower.includes(p);
+    });
     if (cliches.length) {
-        score -= Math.min(6, cliches.length * 2);
+        score -= Math.min(professional ? 3 : 6, cliches.length * (professional ? 1 : 2));
         warnings.push("GENERIC_AI_PHRASING");
     }
     const hype = body.match(HYPE_WORDS) || [];
@@ -271,11 +283,13 @@ function scoreNaturalLanguage(body, context, warnings) {
     }
     if ((body.match(/!/g) || []).length > 1) score -= 2;
     const words = wordCount(body);
-    const { min, max } = context.strategy.length;
-    if (words > max * 1.3) {
-        score -= 2;
+    const { min, max } = context.strategy?.length || { min: 80, max: 120 };
+    const shortFloor = professional ? Math.min(70, Math.floor(min * 0.45)) : Math.floor(min * 0.6);
+    const longCeil = professional ? max * 2.0 : max * 1.3;
+    if (words > longCeil) {
+        score -= professional ? 1 : 2;
         warnings.push("LONGER_THAN_GUIDELINE");
-    } else if (words < min * 0.6) {
+    } else if (words < shortFloor) {
         score -= 1;
         warnings.push("SHORTER_THAN_GUIDELINE");
     }
@@ -283,7 +297,8 @@ function scoreNaturalLanguage(body, context, warnings) {
 }
 
 function scoreCta(draft, body, warnings) {
-    const questions = (body.match(/\?/g) || []).length;
+    const cleanBody = String(body || "").replace(/https?:\/\/\S+/gi, "");
+    const questions = (cleanBody.match(/\?/g) || []).length;
     const ctaIsQuestion = /\?\s*\)?\s*$/.test(String(draft.cta || "").trim());
     if (questions === 1 && ctaIsQuestion) return 10;
     if (questions === 0) {
@@ -291,6 +306,9 @@ function scoreCta(draft, body, warnings) {
         return 3;
     }
     warnings.push("MULTIPLE_QUESTIONS");
+    if (ctaIsQuestion) {
+        return questions === 2 ? 8 : 6;
+    }
     return questions === 2 ? 6 : 2;
 }
 
@@ -316,7 +334,14 @@ export function scoreEmail(draft, context) {
     const conversationIssues = checkConversationAwareness(body, context);
     warnings.push(...conversationIssues);
     const firstName = context.firstName;
-    if (firstName && firstName !== "there" && !String(draft.greeting || "").includes(firstName)) warnings.push("GREETING_NAME_MISMATCH");
+    if (
+        context.emailStyle !== "professional"
+        && firstName
+        && firstName !== "there"
+        && !String(draft.greeting || "").includes(firstName)
+    ) {
+        warnings.push("GREETING_NAME_MISMATCH");
+    }
     const hardGate = checkHardGates({ subject: draft.subject, text, body }, context);
     const score = Object.values(breakdown).reduce((sum, value) => sum + value, 0);
     return {
@@ -327,5 +352,92 @@ export function scoreEmail(draft, context) {
         conversationIssues,
         hardGate,
         wordCount: wordCount(body),
+        scoringMethod: "rules",
     };
+}
+
+export async function scoreEmailWithOpenAi(draft, context, { client = null, model = null, forceModelScoring = false } = {}) {
+    const base = scoreEmail(draft, context);
+    const inTest = process.env.NODE_ENV === "test" || typeof process.env.NODE_TEST_CONTEXT !== "undefined";
+    if (!client?.chat?.completions?.create || (inTest && !forceModelScoring)) {
+        return base;
+    }
+
+    const body = [...(draft.paragraphs || []), draft.cta].filter(Boolean).join("\n\n");
+    const text = draft.text || [draft.greeting, body].filter(Boolean).join("\n\n");
+    const verifiedFacts = [
+        ...(context.research?.facts || []),
+        ...(context.research?.signals || []),
+    ].map((f) => String(f?.value || "").trim()).filter(Boolean).slice(0, 8);
+
+    try {
+        const completion = await createChatCompletion(client, {
+            model: model || undefined,
+            role: "scoring",
+            reasoningEffort: "low",
+            temperature: 0.1,
+            responseFormat: { type: "json_object" },
+            messages: [
+                {
+                    role: "system",
+                    content:
+                        "You are a fair, accurate B2B sales email evaluator. Score the email against the 100-point rubric using ONLY the provided email and verified context. " +
+                        "Award full or near-full points in each category when the email genuinely meets that criterion using the verified facts, industry, role, NOVA value proposition, natural professional tone, and clear single CTA. " +
+                        "Deduct points when verified research is missing or ignored, when role/industry is generic, or when claims are unsupported. " +
+                        "Return ONLY valid JSON with integer fields: companyPersonalization (0-20), industryRelevance (0-15), contactRoleRelevance (0-15), verifiedCompanyFacts (0-15), novaValueProposition (0-15), naturalLanguage (0-10), ctaClarity (0-10).",
+                },
+                {
+                    role: "user",
+                    content: JSON.stringify({
+                        subject: draft.subject || "",
+                        body: text,
+                        company: context.company || "",
+                        researchGrounded: Boolean(context.research?.grounded),
+                        researchSummary: context.research?.summary || "",
+                        coreServices: context.research?.coreServices || "",
+                        verifiedFacts,
+                        factRefsUsed: draft.factRefs || [],
+                        industryKnown: Boolean(context.industry?.known || context.industry?.subIndustry),
+                        industryLabel: context.industry?.label || "",
+                        roleKnown: Boolean(context.role?.titleKnown),
+                        roleLabel: context.role?.label || "",
+                        hardGatePassed: base.hardGate.passed,
+                        deterministicWarnings: base.warnings,
+                    }),
+                },
+            ],
+        });
+
+        const raw = completion?.choices?.[0]?.message?.content;
+        const parsed = JSON.parse(String(raw || "{}"));
+        const clampInt = (val, max) => {
+            const n = Math.round(Number(val));
+            if (!Number.isFinite(n)) return null;
+            return Math.min(max, Math.max(0, n));
+        };
+
+        const nextBreakdown = {};
+        for (const [key, max] of Object.entries(QUALITY_WEIGHTS)) {
+            const scored = clampInt(parsed[key], max);
+            nextBreakdown[key] = scored !== null ? scored : base.breakdown[key].score;
+        }
+
+        if (!context.research?.grounded) {
+            nextBreakdown.companyPersonalization = Math.min(nextBreakdown.companyPersonalization, 6);
+            nextBreakdown.verifiedCompanyFacts = Math.min(nextBreakdown.verifiedCompanyFacts, 4);
+        }
+
+        const score = Object.values(nextBreakdown).reduce((sum, v) => sum + v, 0);
+        return {
+            ...base,
+            score,
+            band: bandFor(score),
+            breakdown: Object.fromEntries(
+                Object.entries(nextBreakdown).map(([key, value]) => [key, { score: value, max: QUALITY_WEIGHTS[key] }])
+            ),
+            scoringMethod: "openai",
+        };
+    } catch (_) {
+        return base;
+    }
 }

@@ -47,7 +47,6 @@ export const getPool = () => {
 const TRANSIENT_CONNECTION_ERRORS = new Set(["ECONNRESET", "PROTOCOL_CONNECTION_LOST", "EPIPE", "ETIMEDOUT"]);
 const isReadOnly = (sql) => /^\s*(SELECT|SHOW|DESCRIBE|EXPLAIN)\b/i.test(sql);
 
-// Writes are never retried: a reset after the server applied the statement would duplicate it.
 async function runStatement(sql, params) {
     try {
         const [result] = await getPool().execute(sql, params);

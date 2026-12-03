@@ -12,4 +12,3 @@ export class CallingBotVoiceAdapter extends BaseChannelAdapter {
 }
 
 export const voiceAdapter = new CallingBotVoiceAdapter();
-

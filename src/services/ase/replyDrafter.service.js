@@ -1,5 +1,6 @@
 import { query } from "../../config/db.js";
 import { env } from "../../config/env.js";
+import { createChatCompletion } from "../../controllers/OpenAI/client.js";
 import { REPLY_INTENTS, REPLY_ROUTES } from "../../schema/inbound-email.schema.js";
 import { formatFirstName } from "../../utils/outreachEmail.js";
 import { isGroundedResearch } from "./companyResearch.service.js";
@@ -68,7 +69,6 @@ export function verifiedResearchFacts(research) {
     return { grounded: true, company: research.company || null, summary: String(research.summary || "").slice(0, 800), facts };
 }
 
-/** Chronological thread of what was actually sent and received; nothing else may be referenced as past contact. */
 export async function loadConversationHistory(orgId, leadId, { excludeInboundId = null, limit = 8 } = {}) {
     const [enrollments, tasks, inbound, sentReplies] = await Promise.all([
         query(
@@ -145,7 +145,6 @@ function normalizeNumber(token) {
     return String(token || "").toLowerCase().replace(/[\s,]/g, "");
 }
 
-/** Returns guard issue codes; any issue routes the draft to human review instead of the normal approval queue. */
 export function guardReplyDraft({ subject = "", text = "" } = {}, context = {}) {
     const issues = [];
     const body = String(text || "");
@@ -193,7 +192,6 @@ function signature(seller) {
     return `Best regards,\n${name}${brand}`;
 }
 
-/** Conservative reply used without a model: acknowledges, never answers what the playbook does not state. */
 export function templateReply({ intent, firstName, seller }) {
     const hi = `Hi ${formatFirstName(firstName)},`;
     const cta = seller?.meetingLink
@@ -291,10 +289,6 @@ Rules: under 120 words; plain text; greet "Hi ${formatFirstName(lead.first_name 
 Return JSON: {"text": "...", "needsHumanInput": ["..."], "usedFacts": ["..."]}`;
 }
 
-/**
- * Produces a reply draft for human approval. The draft is never sent here; the caller stores it with status
- * PENDING_APPROVAL or NEEDS_HUMAN_REVIEW depending on route, guard issues and unanswered questions.
- */
 export async function generateReplyDraft({ lead, inbound, classification, seller, research, history, client = null }) {
     const intent = classification.intent;
     const flags = classification.reviewFlags || [];
@@ -328,10 +322,12 @@ export async function generateReplyDraft({ lead, inbound, classification, seller
 
     if (client) {
         try {
-            const response = await client.chat.completions.create({
-                model: process.env.ASE_REPLY_MODEL || "gpt-4o-mini",
+            const response = await createChatCompletion(client, {
+                model: process.env.ASE_REPLY_MODEL || undefined,
+                role: "main",
+                reasoningEffort: "medium",
                 temperature: 0.2,
-                response_format: { type: "json_object" },
+                responseFormat: { type: "json_object" },
                 messages: [
                     {
                         role: "system",

@@ -85,4 +85,3 @@ export const leadSchema = {
         INDEX idx_leads_external (organization_id, source, external_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
 };
-

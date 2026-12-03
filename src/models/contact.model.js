@@ -70,7 +70,7 @@ export const Contact = {
                 data.company != null && String(data.company).trim()
                     ? String(data.company).trim()
                     : null;
-            // Keep existing company when manual add leaves company blank
+
             const nextCompany = trimmedCompany || existing.company || null;
             if (nextName !== existing.name || nextCompany !== existing.company) {
                 return this.updateById(existing.id, {

@@ -53,9 +53,7 @@ function resolvePage(ref, pages) {
 
 function clip(value, max = 240) {
     return String(value || "").replace(/\s+/g, " ").trim().slice(0, max);
-}
-
-// Keeps an extracted item only when its quote is found verbatim (after normalization) on the cited page.
+}
 export function verifyItems(items, pages, category, toValue) {
     const kept = [];
     const rejected = [];

@@ -6,7 +6,6 @@ import { registerAsePresenceHandlers } from "./asePresenceHandlers.js";
 
 let ioInstance = null;
 
-
 export function initSocketServer(httpServer) {
     if (ioInstance) return ioInstance;
 
@@ -47,10 +46,8 @@ export function initSocketServer(httpServer) {
         maxHttpBufferSize: 1e6
     });
 
-  
     io.use(socketAuth);
 
-    
     io.on("connection", (socket) => {
         registerChatHandlers(io, socket);
         registerAsePresenceHandlers(io, socket);
@@ -60,7 +57,6 @@ export function initSocketServer(httpServer) {
     console.log("[Socket.IO] Real-time chat server initialized successfully");
     return io;
 }
-
 
 export function getIo() {
     return ioInstance;

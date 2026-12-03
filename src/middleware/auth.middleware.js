@@ -155,4 +155,3 @@ export const authenticateUserOrN8n = async (req, res, next) => {
     }
     return authenticate(req, res, next);
 };
-

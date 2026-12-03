@@ -1,4 +1,3 @@
-﻿
 import { env } from "../config/env.js";
 import { fetchWithTimeout } from "./fetch.js";
 

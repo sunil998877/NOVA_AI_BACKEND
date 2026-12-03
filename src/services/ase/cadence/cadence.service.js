@@ -12,6 +12,10 @@ import { applyCapacityGate } from "../capacityPacingGate.service.js";
 import { CAPACITY_RETRY_MS } from "../capacityPacing.constants.js";
 import { getOperatingMode } from "../operatingMode.service.js";
 import { OPERATING_MODES } from "../operatingMode.constants.js";
+import { evaluateOutboundEmailApproval, approvalPayloadFromEvaluation } from "../emailApprovalEngine.service.js";
+import { recordEmailApprovalDecision } from "../emailApprovalAudit.service.js";
+import { revalidateBeforeSend } from "../emailComplianceGate.service.js";
+import { enqueuePendingApproval } from "../approvalQueue.service.js";
 import { transitionLeadState } from "../leadStateMachine.js";
 import { jobQueue } from "../jobQueue.service.js";
 import { schedulePlivoCallSync } from "../plivoCallPoll.service.js";
@@ -24,6 +28,8 @@ import { shouldEnqueueToRedis } from "../../../config/redis.js";
 import { bodyToHtml } from "../../../utils/outreachEmail.js";
 import { draftCadenceEmail } from "./cadenceEmailDrafter.js";
 import { stopCadenceForLead } from "./cadenceHalt.js";
+import { conversationFromCall } from "../callbackCall.service.js";
+import { extractCallTranscript } from "../outcomeNormalizer.service.js";
 import {
     classifyCallResult,
     decideAfterCall,
@@ -111,6 +117,95 @@ async function modelRecommendation(lead) {
     } catch (err) {
         return { available: false, reason: err.message };
     }
+}
+
+function normalizeMlAction(action) {
+    const raw = String(action || "").toUpperCase();
+    if (!raw) return null;
+    if (raw.includes("EMAIL") || raw === "SEND") return CADENCE_ACTIONS.EMAIL;
+    if (raw.includes("CALL") || raw.includes("VOICE") || raw === "DIAL") return CADENCE_ACTIONS.CALL;
+    if (raw.includes("WAIT") || raw.includes("HOLD")) return "WAIT";
+    return null;
+}
+
+function refineAnsweredPlanWithMl(plan, modelRec, context) {
+    if (!plan || plan.decidedBy !== DECIDED_BY.ML || !modelRec?.available) return plan;
+    const wanted = normalizeMlAction(modelRec.action);
+    if (!wanted || wanted === "WAIT" || !plan.newSteps?.length) return plan;
+    const current = plan.newSteps[0];
+    if (current.action === wanted) {
+        return {
+            ...plan,
+            mlApplied: true,
+            reason: `${plan.reason || "Cadence continues"}; ML confirmed ${wanted}`,
+            newSteps: plan.newSteps.map((step, index) => (
+                index === 0
+                    ? { ...step, decidedBy: DECIDED_BY.ML, reason: `ML recommended ${wanted} after the answered call` }
+                    : step
+            )),
+        };
+    }
+    const afterKey = current.stepKey;
+    const { settings, enrollment, now, timezone, channels } = context;
+    const steps = settings.followUpSteps || [];
+    const startIndex = Math.max(0, steps.findIndex((s) => s.key === afterKey));
+    for (let i = startIndex; i < steps.length; i += 1) {
+        const step = steps[i];
+        if (step.action !== wanted) continue;
+        const planned = planNextFollowUp({
+            settings,
+            enrollment,
+            afterKey: i > 0 ? steps[i - 1].key : null,
+            now,
+            timezone,
+            channels,
+        });
+
+        if (planned.next && planned.next.action === wanted) {
+            return {
+                ...plan,
+                mlApplied: true,
+                stage: "FOLLOW_UP",
+                reason: `ML chose ${wanted} after the answered call; cadence follow-up continues`,
+                skipped: [...(plan.skipped || []), ...(planned.skipped || []), { key: current.stepKey, reason: `Skipped for ML ${wanted}` }],
+                newSteps: [{
+                    ...planned.next,
+                    decidedBy: DECIDED_BY.ML,
+                    reason: `ML recommended ${wanted} after recording the conversation`,
+                }],
+            };
+        }
+        if (step.action === wanted) {
+            const dueBase = planned.next?.dueAt || current.dueAt || now;
+            return {
+                ...plan,
+                mlApplied: true,
+                stage: "FOLLOW_UP",
+                reason: `ML chose ${wanted} after the answered call; cadence follow-up continues`,
+                skipped: [...(plan.skipped || []), { key: current.stepKey, reason: `Skipped for ML ${wanted}` }],
+                newSteps: [{
+                    stepKey: step.key,
+                    action: step.action,
+                    purpose: step.purpose,
+                    dueAt: dueBase,
+                    decidedBy: DECIDED_BY.ML,
+                    reason: `ML recommended ${wanted} after recording the conversation`,
+                }],
+            };
+        }
+    }
+    return plan;
+}
+
+function conversationPayloadFromCall(call, normalized = null) {
+    const fromCall = conversationFromCall(call);
+    const transcript = fromCall.transcript || extractCallTranscript(normalized || {}) || "";
+    const recordingUrl = fromCall.recordingUrl || "";
+    return {
+        transcript: transcript || null,
+        recordingUrl: recordingUrl || null,
+        conversationNotes: fromCall.notes || null,
+    };
 }
 
 async function isLeadSuppressed(orgId, lead) {
@@ -282,7 +377,6 @@ export async function enrollLead(orgId, leadId, { policyId = null, actorId = nul
     return { enrolled: true, enrollment, steps, eligibility };
 }
 
-/** CSV / API / form intake: enroll in the default call-first cadence without blocking ingest. */
 export async function autoEnrollIntakeLead(orgId, lead, { actorId = null } = {}) {
     if (!lead?.id) return { enrolled: false, reason: "NO_LEAD" };
     if (lead.do_not_contact || String(lead.status || "").toUpperCase() === "SUPPRESSED_DNC") {
@@ -335,21 +429,36 @@ async function applyDecision(enrollment, step, plan, { lead = null } = {}) {
     }
 
     const modelRec = plan.newSteps?.length ? await modelRecommendation(lead || await Lead.findById(enrollment.lead_id, orgId)) : null;
-    const created = await scheduleSteps(updated, plan.newSteps || [], { modelRec });
+    const scheduledPlan = refineAnsweredPlanWithMl(plan, modelRec, {
+        settings: settingsOf(updated),
+        enrollment: updated,
+        lead,
+        now,
+        timezone: resolveLeadTimezone(lead || {}, settingsOf(updated)),
+        channels: lead ? currentChannels(lead, settingsOf(updated)) : { call: false, email: false },
+    });
+    const created = await scheduleSteps(updated, scheduledPlan.newSteps || [], {
+        modelRec: modelRec
+            ? { ...modelRec, appliedAs: scheduledPlan.mlApplied ? "decision" : modelRec.appliedAs || "advisory" }
+            : null,
+    });
     await audit(orgId, enrollment.lead_id, "CadenceDecision", {
         enrollmentId: enrollment.id,
         stepId: step?.id || null,
         stepKey: step?.step_key || null,
         result: plan.result || plan.outcome || null,
-        decision: plan.status,
-        stage: plan.stage,
-        reason: plan.reason,
-        decidedBy: DECIDED_BY.POLICY,
+        decision: scheduledPlan.status || plan.status,
+        stage: scheduledPlan.stage || plan.stage,
+        reason: scheduledPlan.reason || plan.reason,
+        decidedBy: scheduledPlan.decidedBy || plan.decidedBy || DECIDED_BY.POLICY,
         flags: plan.flags,
-        skipped: plan.skipped || [],
+        skipped: scheduledPlan.skipped || plan.skipped || [],
         scheduled: created.map((s) => ({ id: s.id, key: s.step_key, action: s.action, dueAt: s.due_at })),
+        conversation: step?.result?.transcript || step?.result?.recordingUrl
+            ? { hasTranscript: Boolean(step?.result?.transcript), hasRecording: Boolean(step?.result?.recordingUrl) }
+            : null,
         modelRecommendation: modelRec,
-    }, step ? `cadence_decision_${step.id}` : null, plan.status);
+    }, step ? `cadence_decision_${step.id}` : null, scheduledPlan.status || plan.status);
 
     if (plan.status === ENROLLMENT_STATUS.COMPLETED) {
         const fresh = lead || await Lead.findById(enrollment.lead_id, orgId);
@@ -694,6 +803,7 @@ export async function handleCallEvent({ orgId, call, callStatus, normalized, han
         disposition: normalized?.disposition,
         hangupCause,
     });
+    const conversation = conversationPayloadFromCall(call, normalized);
     await finishCallStep(orgId, step, {
         result,
         providerStatus: callStatus,
@@ -702,8 +812,9 @@ export async function handleCallEvent({ orgId, call, callStatus, normalized, han
         hangupCause,
         duration: Number(duration || 0),
         isAnswered: Boolean(normalized?.isAnswered),
+        ...conversation,
     });
-    return { handled: true, cadence: true, result };
+    return { handled: true, cadence: true, result, conversation };
 }
 
 export async function isCadenceCall(orgId, call) {
@@ -719,30 +830,98 @@ async function executeEmail(ctx) {
         draft = await draftCadenceEmail(lead, { purpose: step.purpose, previousBodies });
     }
     const mode = await getOperatingMode(orgId);
-    const autoAllowed = settings.emailApprovalMode === "AUTO" && mode === OPERATING_MODES.FULLY_AUTOMATED && !draft.needsReview;
-    if (!approved && !autoAllowed) {
-        await CadenceStep.transition(orgId, step.id, {
-            fromStatuses: [STEP_STATUS.EXECUTING],
-            patch: { status: STEP_STATUS.PENDING_APPROVAL, channel_state: EMAIL_STATE.PENDING_APPROVAL, draft, locked_at: null },
+    let riskEvaluation = null;
+    if (!approved) {
+        riskEvaluation = await evaluateOutboundEmailApproval({
+            lead,
+            draft,
+            mode,
+            emailApprovalMode: settings.emailApprovalMode,
+            context: { stage: step.purpose },
+            options: { cadence: true },
         });
-        await audit(orgId, lead.id, "EMAIL_READY_FOR_APPROVAL", {
-            cadenceStepId: step.id,
-            stepKey: step.step_key,
-            purpose: step.purpose,
-            subject: draft.subject,
-            grounding: draft.grounding,
-            reviewReasons: draft.reviewReasons,
-            reason: draft.needsReview ? "Draft needs review" : (settings.emailApprovalMode === "MANUAL" ? "Manual approval mode" : `Operating mode ${mode}`),
-        }, `cadence_email_pending_${step.id}`, EMAIL_STATE.PENDING_APPROVAL);
-        await syncLeadNextAction(orgId, enrollment);
-        return { executed: false, pendingApproval: true };
+        await recordEmailApprovalDecision({
+            organizationId: orgId,
+            leadId: lead.id,
+            evaluation: riskEvaluation,
+            extra: { cadenceStepId: step.id, stepKey: step.step_key, purpose: step.purpose },
+            createApprovalRow: riskEvaluation.canAutoSend || riskEvaluation.blocked,
+        }).catch(() => {});
+
+        if (riskEvaluation.blocked || draft.blocked) {
+            const blockedDraft = {
+                ...draft,
+                risk: approvalPayloadFromEvaluation(riskEvaluation),
+                needsReview: true,
+                blocked: true,
+            };
+            await CadenceStep.transition(orgId, step.id, {
+                fromStatuses: [STEP_STATUS.EXECUTING],
+                patch: { status: STEP_STATUS.PENDING_APPROVAL, channel_state: EMAIL_STATE.DRAFT, draft: blockedDraft, locked_at: null },
+            });
+            await audit(orgId, lead.id, "EMAIL_BLOCKED_BY_RISK", {
+                cadenceStepId: step.id,
+                stepKey: step.step_key,
+                subject: draft.subject,
+                reason: riskEvaluation.reason || "Draft blocked",
+                riskScore: riskEvaluation.riskScore,
+                riskTier: riskEvaluation.riskTier,
+            }, `cadence_email_blocked_${step.id}`, "BLOCKED");
+            await syncLeadNextAction(orgId, enrollment);
+            return { executed: false, pendingApproval: true, blocked: true, risk: riskEvaluation };
+        }
+
+        if (!riskEvaluation.canAutoSend) {
+            const pendingDraft = {
+                ...draft,
+                risk: approvalPayloadFromEvaluation(riskEvaluation),
+                needsReview: true,
+            };
+            await CadenceStep.transition(orgId, step.id, {
+                fromStatuses: [STEP_STATUS.EXECUTING],
+                patch: { status: STEP_STATUS.PENDING_APPROVAL, channel_state: EMAIL_STATE.PENDING_APPROVAL, draft: pendingDraft, locked_at: null },
+            });
+            await enqueuePendingApproval({
+                organizationId: orgId,
+                leadId: lead.id,
+                action: "EMAIL",
+                payload: approvalPayloadFromEvaluation(riskEvaluation, {
+                    source: "cadence",
+                    cadenceStepId: step.id,
+                    stepKey: step.step_key,
+                    subject: draft.subject,
+                    preview: String(draft.text || "").slice(0, 280),
+                }),
+            }).catch(() => {});
+            await audit(orgId, lead.id, "EMAIL_READY_FOR_APPROVAL", {
+                cadenceStepId: step.id,
+                stepKey: step.step_key,
+                purpose: step.purpose,
+                subject: draft.subject,
+                grounding: draft.grounding,
+                reviewReasons: draft.reviewReasons || riskEvaluation.reasons,
+                reason: riskEvaluation.reason,
+                riskScore: riskEvaluation.riskScore,
+                riskTier: riskEvaluation.riskTier,
+                qualityScore: riskEvaluation.qualityScore,
+            }, `cadence_email_pending_${step.id}`, EMAIL_STATE.PENDING_APPROVAL);
+            await syncLeadNextAction(orgId, enrollment);
+            return { executed: false, pendingApproval: true, risk: riskEvaluation };
+        }
     }
-    if (draft.blocked) {
+
+    const preSend = await revalidateBeforeSend(lead, draft, { organizationId: orgId, cadence: true });
+    if (!preSend.passed) {
         await CadenceStep.transition(orgId, step.id, {
             fromStatuses: [STEP_STATUS.EXECUTING],
             patch: { status: STEP_STATUS.PENDING_APPROVAL, channel_state: EMAIL_STATE.DRAFT, draft, locked_at: null },
         });
-        return { executed: false, pendingApproval: true, reason: "Draft failed quality checks" };
+        await audit(orgId, lead.id, "EMAIL_BLOCKED_PRE_SEND", {
+            cadenceStepId: step.id,
+            reason: preSend.reason,
+            failures: preSend.failures,
+        }, `cadence_email_presend_block_${step.id}`, "BLOCKED");
+        return { executed: false, pendingApproval: true, blocked: true, reason: preSend.reason };
     }
 
     const gate = await gateDispatch(ctx, CADENCE_ACTIONS.EMAIL);
@@ -1122,8 +1301,6 @@ export async function recoverDueSteps({ limit = 200 } = {}) {
     return summary;
 }
 
-// A step is closed before its decision is applied (the close is the dedup guard), so a crash in
-// between leaves an ACTIVE enrollment with no open step. Rebuild the decision from the stored outcome.
 export async function replanOrphan(orgId, enrollmentId) {
     const enrollment = await CadenceEnrollment.findById(orgId, enrollmentId);
     if (!enrollment || enrollment.status !== ENROLLMENT_STATUS.ACTIVE) return false;

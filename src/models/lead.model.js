@@ -270,7 +270,7 @@ export const Lead = {
         const take = Number(limit) || 20;
         const rows = await query(
             `SELECT ${columns} FROM ${table}
-             WHERE next_action_time IS NOT NULL 
+             WHERE next_action_time IS NOT NULL
                AND next_action_time <= ?
                AND do_not_contact = 0
                AND status NOT IN ('CLOSED_WON', 'CLOSED_LOST', 'CLOSED_UNQUALIFIED', 'SUPPRESSED_DNC', 'ATTEMPTED', 'WARM_TRANSFER', 'HANDED_OFF', 'CALLBACK_SCHEDULED')
@@ -330,7 +330,6 @@ export const Lead = {
         );
         return rows.map(toLead);
     },
-
 
     async create(data) {
         const orgId = Number(data.organization_id || data.organizationId || 1);
@@ -395,7 +394,7 @@ export const Lead = {
 
         const sets = entries.map(([key]) => `${key} = ?`).join(", ");
         const values = entries.map(([key, value]) => serialize(key, value));
-        
+
         let sql = `UPDATE ${table} SET ${sets} WHERE id = ?`;
         const params = [...values, id];
         if (orgId) {

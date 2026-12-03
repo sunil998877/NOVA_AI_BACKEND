@@ -99,7 +99,6 @@ export async function processCompanyResearchJob(job) {
             },
         }, orgId).catch(() => {});
 
-        // Still try a conservative draft so the UI does not spin forever.
         const queued = await enqueueEmailPersonalizationJob(latest || lead, research);
         if (!queued) {
             try {

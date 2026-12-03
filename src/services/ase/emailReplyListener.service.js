@@ -399,7 +399,6 @@ class EmailReplyListenerService {
         }
         messageId = recorded.messageId;
 
-        // The reply must pause the sequence before the orchestrator runs its handoff logic.
         let replyResult = null;
         try {
             replyResult = await followUpEngine.handleLeadReply(

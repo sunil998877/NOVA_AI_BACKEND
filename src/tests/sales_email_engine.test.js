@@ -53,6 +53,7 @@ function lead(id, { first = "Asha", company, title = "", domain = "example-co.in
 
 function context(leadRecord, rawResearch, { items = [], latestInbound = null, previousBodies = [] } = {}) {
     const ctx = buildOfflineContext({ lead: leadRecord, research: rawResearch, previousBodies });
+    ctx.emailStyle = "concise";
     if (items.length || latestInbound) ctx.history = summarizeHistory({ lead: leadRecord, items, latestInbound });
     return ctx;
 }

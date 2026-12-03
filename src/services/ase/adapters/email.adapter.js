@@ -6,7 +6,7 @@ import { draftCompanyPersonalizedEmail } from "../leadEmailDrafter.service.js";
 import { Lead } from "../../../models/lead.model.js";
 import { LeadEvent } from "../../../models/lead-event.model.js";
 import { resolvePublicBaseUrl } from "../../../utils/publicBaseUrl.js";
-import { sanitizeOutreachEmail } from "../../../utils/outreachEmail.js";
+import { bodyToHtml, sanitizeOutreachEmail, stripMarkdownStars } from "../../../utils/outreachEmail.js";
 import { isSendableDraft, recordSentOutreach, toStoredOutreachEmail } from "../emailEngine/salesEmailEngine.service.js";
 import { prepareAseTrackedHtml } from "../aseEmailTracking.js";
 
@@ -89,6 +89,12 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
             bodyHtml = cleaned.html;
         }
 
+        if (bodyText) {
+            const forHtml = String(bodyText);
+            bodyText = stripMarkdownStars(forHtml);
+            bodyHtml = bodyToHtml(forHtml);
+        }
+
         if (lead.id && subject && (bodyText || bodyHtml) && !currentMeta.outreach_email?.subject) {
             currentMeta.outreach_email = {
                 subject,
@@ -98,10 +104,6 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
                 is_edited: false,
             };
             currentMeta.outreach_status = "ready";
-        }
-
-        if (!bodyHtml && bodyText) {
-            bodyHtml = `<p>${String(bodyText).replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`;
         }
 
         const openToken = currentMeta.outreach_open_token || crypto.randomBytes(24).toString("hex");

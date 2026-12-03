@@ -460,7 +460,6 @@ export const followUpEngine = {
         return { matched: false, ambiguous: false, reason: "No matching lead found" };
     },
 
-    /** Pauses or stops the sequence, then queues a reply draft for human approval. Never sends a reply itself. */
     async handleLeadReply(lead, replyPayload = {}, matchedEnrollment = null) {
         if (!lead || !lead.id) return null;
         const sequence = await this.applyReplyToSequence(lead, replyPayload, matchedEnrollment);
@@ -640,7 +639,6 @@ export const followUpEngine = {
         };
     },
 
-    /** A rep has taken over (callback queued, warm transfer); this is not a booked meeting. */
     async handleHumanHandoff(leadId, orgId = 1, reason = "Handed to a sales rep") {
         const enrollment = await FollowUpEnrollment.findActiveByLeadId(leadId, orgId);
         if (!enrollment) return null;

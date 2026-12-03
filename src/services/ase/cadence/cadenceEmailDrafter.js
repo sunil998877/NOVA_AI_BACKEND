@@ -6,12 +6,18 @@ import { getActivePlaybook, playbookFactsForAi } from "../salesPlaybook.service.
 import { isGroundedResearch, isUsableResearchProfile, researchCompany } from "../companyResearch.service.js";
 import { STEP_PURPOSE } from "./cadence.constants.js";
 import { formatSignalsForPrompt } from "../../../modules/intelligence/services/signals.service.js";
-import { buildOfflineContext, scoreExternalDraft } from "../emailEngine/salesEmailEngine.service.js";
+import {
+    buildOfflineContext,
+    resolveEmailStyle,
+    scoreExternalDraft,
+} from "../emailEngine/salesEmailEngine.service.js";
+import { composeProfessionalFallbackEmail } from "../emailEngine/professionalEmailComposer.js";
+import { NOVA_CAPABILITIES } from "../emailEngine/productKnowledge.js";
 
 const PURPOSE_BRIEF = {
     [STEP_PURPOSE.MISSED_CALL_EMAIL]: "We called and could not reach the prospect. Say plainly that we tried to call and could not connect. Never imply any conversation happened. Give one short reason the call was relevant, then ask for a convenient time.",
-    [STEP_PURPOSE.VALUE_EMAIL]: "Share one specific, relevant value point from the seller facts that fits the prospect's business. Do not repeat earlier emails. Ask one low-friction question.",
-    [STEP_PURPOSE.INSIGHT_EMAIL]: "Offer one observation grounded only in the verified research about the prospect, connected to a seller capability. Frame it as a question, not a claim.",
+    [STEP_PURPOSE.VALUE_EMAIL]: "Share a polished professional product introduction with capability bullets (ChatGPT-quality), tailored lightly to the company. Do not invent company problems. Ask one clear CTA for a brief discussion or demo.",
+    [STEP_PURPOSE.INSIGHT_EMAIL]: "Write a polished professional follow-up. Open with one observation grounded only in verified research (or stay conservative). Then restate how the product helps with 3–5 capability bullets. One polite CTA.",
 };
 
 function readMetadata(lead) {
@@ -38,40 +44,127 @@ function lowerFirst(text) {
     return text ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 }
 
+function capabilityBullets(seller = {}, brandName = "NOVA AI") {
+    const fromPlaybook = [
+        ...(Array.isArray(seller.features) ? seller.features : []),
+        ...(Array.isArray(seller.valuePropositions) ? seller.valuePropositions : []),
+    ].filter(Boolean).slice(0, 6);
+
+    if (fromPlaybook.length) {
+        return fromPlaybook.map((item) => {
+            const text = String(item).trim();
+            const name = text.split(/[:—-]/)[0].trim() || text;
+            return `**${name}:** ${text}${/[.!?]$/.test(text) ? "" : "."}`;
+        });
+    }
+
+    return NOVA_CAPABILITIES.slice(0, 6).map((cap) => {
+        const name = String(cap.name || "").replace(/^the /i, "");
+        const benefit = String(cap.benefit || "").trim();
+        return `**${name.charAt(0).toUpperCase()}${name.slice(1)}:** ${benefit.charAt(0).toUpperCase()}${benefit.slice(1)}${/[.!?]$/.test(benefit) ? "" : "."}`;
+    });
+}
+
 export function buildCadenceTemplate({ purpose, firstName, company, senderName, brandName, research, grounded, seller = {} }) {
     const name = formatFirstName(firstName);
     const brand = brandName || senderName;
     const offer = seller.productName || seller.productDescription || "";
     const value = Array.isArray(seller.valuePropositions) ? seller.valuePropositions[0] : "";
     const pain = Array.isArray(seller.painPoints) ? seller.painPoints[0] : "";
-    const cta = seller.preferredCta || "Would a short call next week be useful?";
+    const cta = seller.preferredCta || "Would you be available for a brief discussion or product demonstration?";
     const researchLine = grounded && research?.industry
         ? `I understand ${company} works in ${research.industry}.`
         : "";
     const signoff = `Best regards,\n${senderName}${brand && brand !== senderName ? `\n${brand}` : ""}`;
+    const bullets = capabilityBullets(seller, brand);
 
     let subject;
     let body;
+
     if (purpose === STEP_PURPOSE.MISSED_CALL_EMAIL) {
-        subject = `Tried to reach you, ${name}`;
+        subject = `Tried to reach you at ${company}`;
         const why = value
             ? `I wanted to briefly share how ${brand} helps teams with ${lowerFirst(value)}.`
             : `I wanted to briefly introduce ${brand}${offer ? ` and ${offer}` : ""}.`;
-        body = [`Hi ${name},`, `I tried calling you today but could not reach you. ${researchLine} ${why}`.replace(/\s+/g, " ").trim(), `${cta} Feel free to reply with a time that suits you.`, signoff].join("\n\n");
+        body = [
+            `Hi ${name},`,
+            "I hope you're doing well.",
+            `I tried calling you today but could not reach you. ${researchLine} ${why}`.replace(/\s+/g, " ").trim(),
+            bullets.length ? `With ${brand}, your team can:\n\n${bullets.slice(0, 4).join("\n")}` : null,
+            `${cta} Feel free to reply with a time that suits you.`,
+            "Looking forward to hearing from you.",
+            signoff,
+        ].filter(Boolean).join("\n\n");
     } else if (purpose === STEP_PURPOSE.INSIGHT_EMAIL) {
-        subject = grounded && research?.industry ? `A question about ${company}'s ${research.industry} work` : `A question for ${company}`;
+        subject = grounded && research?.industry
+            ? `Following up on outreach for ${company}`
+            : `A follow-up for ${company}`;
         const insight = grounded && research?.coreServices
-            ? `Teams offering ${lowerFirst(firstSentence(research.coreServices, 120).replace(/[.!?]$/, ""))} often look at how they handle ${pain ? lowerFirst(pain) : "day-to-day operations"}.`
-            : (pain ? `Many teams we speak with mention ${lowerFirst(pain)}.` : "I had one question about how your team approaches this today.");
-        body = [`Hi ${name},`, `${insight} Is that something ${company} is thinking about right now?`, offer ? `If it is, ${brand} may be relevant through ${offer}. ${cta}` : cta, signoff].join("\n\n");
+            ? `Teams offering ${lowerFirst(firstSentence(research.coreServices, 120).replace(/[.!?]$/, ""))} often look at how they keep outreach consistent without adding headcount.`
+            : (pain
+                ? `Many teams we speak with mention ${lowerFirst(pain)} as an area where automation can help.`
+                : "In today's competitive environment, keeping consistent follow-ups across large prospect lists can be challenging.");
+        body = [
+            `Hi ${company} Team,`,
+            "I hope you're doing well.",
+            insight,
+            `**${brand}** helps businesses streamline email marketing and sales outreach through intelligent automation and AI-powered personalization.`,
+            `With ${brand}, your team can:\n\n${bullets.join("\n")}`,
+            `We believe ${brand} could help ${company} improve engagement and reduce repetitive manual tasks.`,
+            "Looking forward to hearing from you.",
+            cta,
+            signoff,
+        ].join("\n\n");
     } else {
-        subject = value ? `${brand} for ${company}` : `A note for ${company}`;
-        const lead = value
-            ? `${brand} helps businesses with ${lowerFirst(value)}.`
-            : `I am reaching out from ${brand}${offer ? ` about ${offer}` : ""}.`;
-        body = [`Hi ${name},`, `${researchLine} ${lead}`.trim(), `If this is relevant for ${company}, ${lowerFirst(cta)}`, signoff].join("\n\n");
+
+        const draft = composeProfessionalFallbackEmail({
+            company,
+            knowledge: {
+                brandName: brand,
+                senderName,
+                capabilities: NOVA_CAPABILITIES.slice(0, 6).map((cap, index) => ({
+                    ...cap,
+                    name: fromPlaybookName(seller, index) || cap.name,
+                    benefit: fromPlaybookBenefit(seller, index) || cap.benefit,
+                })),
+            },
+            strategy: {
+                capabilities: NOVA_CAPABILITIES.slice(0, 6),
+                personalizationReason: "Cadence professional value email",
+                researchHook: grounded && research?.summary
+                    ? { id: "R1", value: firstSentence(research.summary, 140) }
+                    : null,
+            },
+            research: grounded ? research : null,
+        });
+        subject = draft.subject;
+        body = [
+            `Hi ${company && company !== "your team" ? `${company} Team` : name},`,
+            ...draft.paragraphs,
+            draft.cta,
+            signoff,
+        ].join("\n\n");
     }
+
     return { subject, text: body, html: bodyToHtml(body) };
+}
+
+function fromPlaybookName(seller, index) {
+    const items = [
+        ...(Array.isArray(seller.features) ? seller.features : []),
+        ...(Array.isArray(seller.valuePropositions) ? seller.valuePropositions : []),
+    ];
+    const item = items[index];
+    if (!item) return null;
+    return String(item).split(/[:—-]/)[0].trim();
+}
+
+function fromPlaybookBenefit(seller, index) {
+    const items = [
+        ...(Array.isArray(seller.features) ? seller.features : []),
+        ...(Array.isArray(seller.valuePropositions) ? seller.valuePropositions : []),
+    ];
+    return items[index] ? String(items[index]).trim() : null;
 }
 
 function audienceLines(engineContext) {
@@ -83,33 +176,68 @@ function audienceLines(engineContext) {
     ].join("\n");
 }
 
-async function writeWithAi({ client, purpose, firstName, company, senderName, brandName, research, grounded, seller, previousBodies, engineContext }) {
+async function writeWithAi({
+    client,
+    purpose,
+    firstName,
+    company,
+    senderName,
+    brandName,
+    research,
+    grounded,
+    seller,
+    previousBodies,
+    engineContext,
+    professional = true,
+}) {
+    const brand = brandName || senderName;
     const facts = grounded
         ? `Verified prospect research (from ${research.sources.map((s) => s.url).slice(0, 3).join(", ")}):\nSummary: ${research.summary}\nIndustry: ${research.industry || ""}\nServices: ${research.coreServices || ""}\n${formatSignalsForPrompt(research)}`
-        : "No verified prospect research is available. Do not describe the prospect's business at all.";
-    const completion = await client.chat.completions.create({
-        model: process.env.ASE_RESEARCH_MODEL || "gpt-4o-mini",
-        temperature: 0.3,
-        response_format: { type: "json_object" },
-        messages: [
-            {
-                role: "system",
-                content: `You write one short B2B sales email. Use only the facts supplied. Never invent metrics, customers, results, news or familiarity. Never claim or imply that a conversation, meeting or call took place. Do not reuse sentences from previous emails. Sign as ${senderName}. Output JSON {subject, text}.`,
-            },
-            {
-                role: "user",
-                content: `Purpose: ${PURPOSE_BRIEF[purpose] || PURPOSE_BRIEF[STEP_PURPOSE.VALUE_EMAIL]}
+        : "No verified prospect research is available. Do not describe the prospect's business beyond the company name.";
+
+    const system = professional
+        ? `You write one polished, ChatGPT-quality professional B2B sales email for ${brand}.
+Use complete paragraphs, a warm courtesy opening, a clear product introduction, 4–6 capability bullets formatted as "**Name:** benefit.", a company-bridging sentence, "Looking forward to hearing from you.", and one CTA question.
+Use only supplied facts. Never invent metrics, customers, results, news, or prior conversations.
+Sign-off is added automatically — do not include a signature block.
+Output JSON {subject, text}.`
+        : `You write one short B2B sales email. Use only the facts supplied. Never invent metrics, customers, results, news or familiarity. Never claim or imply that a conversation, meeting or call took place. Do not reuse sentences from previous emails. Sign as ${senderName}. Output JSON {subject, text}.`;
+
+    const user = professional
+        ? `Purpose: ${PURPOSE_BRIEF[purpose] || PURPOSE_BRIEF[STEP_PURPOSE.VALUE_EMAIL]}
 Recipient first name: ${firstName}
 Prospect company: ${company}
-Seller brand: ${brandName || senderName}
+Seller brand: ${brand}
+Seller facts: ${JSON.stringify(seller || {})}
+Suggested capability bullets (adapt wording, keep 4–6):
+${capabilityBullets(seller, brand).join("\n")}
+${audienceLines(engineContext)}
+${facts}
+Previous emails already sent (do not repeat wording):
+${(previousBodies || []).map((b, i) => `#${i + 1}: ${String(b).slice(0, 400)}`).join("\n") || "none"}
+
+Subject under 12 words, company-specific when possible (e.g. "Streamlining Outreach at ${company}").
+Body: full professional email, roughly 140–280 words. Greeting like "Hi ${company} Team," is fine.
+Exactly one question at the end as the CTA.`
+        : `Purpose: ${PURPOSE_BRIEF[purpose] || PURPOSE_BRIEF[STEP_PURPOSE.VALUE_EMAIL]}
+Recipient first name: ${firstName}
+Prospect company: ${company}
+Seller brand: ${brand}
 Seller facts: ${JSON.stringify(seller || {})}
 ${audienceLines(engineContext)}
 ${facts}
 Previous emails already sent (do not repeat):
 ${(previousBodies || []).map((b, i) => `#${i + 1}: ${String(b).slice(0, 400)}`).join("\n") || "none"}
 
-Subject under 9 words. Body under 120 words. One clear call to action.`,
-            },
+Subject under 9 words. Body under 120 words. One clear call to action.`;
+
+    const completion = await client.chat.completions.create({
+        model: process.env.ASE_EMAIL_MODEL || process.env.ASE_RESEARCH_MODEL || "gpt-4o-mini",
+        temperature: professional ? 0.45 : 0.3,
+        response_format: { type: "json_object" },
+        messages: [
+            { role: "system", content: system },
+            { role: "user", content: user },
         ],
     });
     const parsed = JSON.parse(completion.choices[0]?.message?.content || "{}");
@@ -141,11 +269,15 @@ export async function draftCadenceEmail(lead, { purpose, previousBodies = [], se
     const company = lead.company || "your team";
     const research = await resolveResearch(lead);
     const grounded = isGroundedResearch(research);
+    const professional = resolveEmailStyle("FIRST_OUTREACH") === "professional";
     const base = { purpose, firstName, company, senderName, brandName, research, grounded, seller };
     const check = (email) => validateEmailDraft({ ...email, research, noPriorConversation: true, previousBodies });
     let engineContext = null;
     try {
-        engineContext = buildOfflineContext({ lead, research, playbook, previousBodies, senderName });
+        engineContext = {
+            ...buildOfflineContext({ lead, research, playbook, previousBodies, senderName }),
+            emailStyle: professional ? "professional" : "concise",
+        };
     } catch (err) {
         console.warn("[Cadence] engine context unavailable:", err.message);
     }
@@ -160,12 +292,24 @@ export async function draftCadenceEmail(lead, { purpose, previousBodies = [], se
     const client = grounded ? getOpenAiClient() : null;
     if (client) {
         try {
-            const ai = await writeWithAi({ ...base, client, previousBodies, engineContext });
+            const ai = await writeWithAi({
+                ...base,
+                client,
+                previousBodies,
+                engineContext,
+                professional,
+            });
             if (ai) {
                 const cleaned = sanitizeOutreachEmail(ai, senderName);
                 const quality = check(cleaned);
                 if (quality.eligibleToSend) {
-                    return finalize(cleaned, { quality, research, grounded, generator: "openai", engineScore: score(cleaned) });
+                    return finalize(cleaned, {
+                        quality,
+                        research,
+                        grounded,
+                        generator: professional ? "openai_professional" : "openai",
+                        engineScore: score(cleaned),
+                    });
                 }
             }
         } catch (err) {
@@ -174,13 +318,20 @@ export async function draftCadenceEmail(lead, { purpose, previousBodies = [], se
     }
 
     const template = sanitizeOutreachEmail(buildCadenceTemplate(base), senderName);
-    return finalize(template, { quality: check(template), research, grounded, generator: "template", engineScore: score(template) });
+    return finalize(template, {
+        quality: check(template),
+        research,
+        grounded,
+        generator: professional ? "template_professional" : "template",
+        engineScore: score(template),
+    });
 }
 
 function finalize(email, { quality, research, grounded, generator, engineScore = null }) {
     const reviewReasons = [];
     if (!grounded) reviewReasons.push("WEAK_RESEARCH");
     if (!quality.eligibleToSend) reviewReasons.push(...quality.issues);
+    const warnings = (engineScore?.validation_warnings || []).filter((w) => w !== "SHORTER_THAN_GUIDELINE");
     return {
         subject: email.subject,
         text: email.text,
@@ -191,7 +342,7 @@ function finalize(email, { quality, research, grounded, generator, engineScore =
         quality_score: engineScore?.quality_score ?? null,
         quality_band: engineScore?.quality_band ?? null,
         quality_breakdown: engineScore?.quality_breakdown ?? null,
-        validation_warnings: engineScore?.validation_warnings ?? [],
+        validation_warnings: warnings,
         needsReview: reviewReasons.length > 0,
         reviewReasons,
         blocked: !quality.eligibleToSend,

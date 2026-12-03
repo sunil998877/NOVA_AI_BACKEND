@@ -1,65 +1,12 @@
-import nodemailer from "nodemailer";
 import { SenderAccount } from "../../models/sender-account.model.js";
 import { EmailDelivery } from "../../models/email-delivery.model.js";
 import { Campaign } from "../../models/campaign.model.js";
 import { Mail } from "../../models/mail.model.js";
-import { decryptSecret } from "./secretCipher.js";
+import { smtpConnectionService } from "./smtpConnection.service.js";
 import { checkRecipientCompliance } from "./complianceCheck.service.js";
 import { isTimeInSendingWindow, calculateNextWindowOpening, getPacingDelayMs } from "./pacingWindow.service.js";
 import { toMysqlDateTime } from "../../utils/datetime.js";
 import { env } from "../../config/env.js";
-
-const transporterCache = new Map();
-
-function getTransporterForAccount(account) {
-    const cacheKey = `${account.id || 0}_${account.host}_${account.port}_${account.username}`;
-    if (transporterCache.has(cacheKey)) {
-        return transporterCache.get(cacheKey);
-    }
-
-    const plainPassword = decryptSecret(account.password_encrypted);
-    const transporter = nodemailer.createTransport({
-        host: account.host,
-        port: Number(account.port),
-        secure: Boolean(account.secure),
-        auth: {
-            user: account.username,
-            pass: plainPassword,
-        },
-        tls: {
-            rejectUnauthorized: false,
-            ciphers: account.tls_ciphers || undefined,
-        },
-        pool: true,
-        maxConnections: 3,
-        maxMessages: 50,
-        connectionTimeout: 12_000,
-        greetingTimeout: 10_000,
-        socketTimeout: 15_000,
-    });
-
-    transporterCache.set(cacheKey, transporter);
-    return transporter;
-}
-
-function classifySmtpError(error) {
-    const msg = String(error?.message || "").toLowerCase();
-    const code = error?.responseCode || error?.code || 0;
-
-    if (code >= 500 && code < 600) {
-        return { retryable: false, permanent: true };
-    }
-    if (msg.includes("invalid mailbox") || msg.includes("does not exist") || msg.includes("recipient rejected")) {
-        return { retryable: false, permanent: true };
-    }
-    if (msg.includes("timeout") || msg.includes("etimedout") || msg.includes("econnreset") || msg.includes("econnrefused")) {
-        return { retryable: true, permanent: false, ambiguous: msg.includes("greeting") || msg.includes("socket") };
-    }
-    if (code >= 400 && code < 500) {
-        return { retryable: true, permanent: false };
-    }
-    return { retryable: true, permanent: false };
-}
 
 export const unifiedDeliveryService = {
     async deliverSingle({
@@ -169,18 +116,18 @@ export const unifiedDeliveryService = {
         }
 
         try {
-            const transporter = getTransporterForAccount(sender);
+            const transporter = await smtpConnectionService.getTransporterForAccount(sender);
             const info = await transporter.sendMail(mailOptions);
             return {
                 success: true,
                 status: "SUCCEEDED",
-                deliveryMethod: sender.secure ? "smtp_ssl" : "smtp",
+                deliveryMethod: sender.auth_type === "oauth2" ? "oauth2_smtp" : (sender.secure ? "smtp_ssl" : "smtp"),
                 messageId: info.messageId,
                 senderAccountId: sender.id,
                 senderEmail: sender.email,
             };
         } catch (err) {
-            const classification = classifySmtpError(err);
+            const classification = smtpConnectionService.classifySmtpError(err);
             if (sender.id > 0 && !classification.retryable) {
                 await SenderAccount.recordFailure(sender.id, err.message).catch(() => {});
             }

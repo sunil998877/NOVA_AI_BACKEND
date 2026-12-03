@@ -92,7 +92,6 @@ export function summarizeRoles(roles) {
     return byFamily;
 }
 
-// Reads only job boards the company itself links from its website; slugs are never guessed.
 export async function fetchHiringSignals(pages) {
     const sources = (pages || []).flatMap((page) => [...(page.outboundLinks || []), ...(page.jobBoardHints || [])]);
     const boards = detectJobBoards(sources).slice(0, 2);

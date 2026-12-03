@@ -100,7 +100,6 @@ export const EmailReplyDraft = {
         return Object.fromEntries(rows.map((row) => [row.status, Number(row.total)]));
     },
 
-    /** One draft per inbound message; a duplicate webhook returns the existing draft with created=false. */
     async createOnce(data) {
         const orgId = Number(data.organization_id);
         try {
@@ -135,7 +134,6 @@ export const EmailReplyDraft = {
         }
     },
 
-    /** Compare-and-set status change; returns null when the draft is no longer in one of `fromStatuses`. */
     async transition(orgId, id, fromStatuses, toStatus, fields = {}) {
         const sets = ["status = ?"];
         const params = [toStatus];

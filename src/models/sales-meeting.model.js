@@ -109,7 +109,6 @@ export const SalesMeeting = {
         return rows.map(toMeeting);
     },
 
-    /** One open meeting per lead (generated open_slot key); a concurrent request returns the existing one. */
     async createOnce(data) {
         const orgId = Number(data.organization_id);
         try {
@@ -142,7 +141,6 @@ export const SalesMeeting = {
         }
     },
 
-    /** Compare-and-set status change; returns null when the meeting is no longer in one of `fromStatuses`. */
     async transition(orgId, id, fromStatuses, toStatus, fields = {}) {
         const { sets, params } = buildSets(fields);
         sets.unshift("status = ?");
@@ -165,10 +163,6 @@ export const SalesMeeting = {
         return this.findById(orgId, id);
     },
 
-    /**
-     * Exclusive booking claim: only one caller at a time may talk to the calendar for a meeting.
-     * A stale claim (crashed worker) expires after BOOKING_CLAIM_TTL_SECONDS.
-     */
     async claimForBooking(orgId, id, fromStatuses) {
         const result = await execute(
             `UPDATE ${table}

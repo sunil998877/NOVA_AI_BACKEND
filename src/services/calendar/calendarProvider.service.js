@@ -14,10 +14,6 @@ export class CalendarError extends Error {
     }
 }
 
-/**
- * Google event ids must be 5-1024 chars of base32hex (0-9, a-v). Deterministic per
- * meeting + revision so a retried create after a timeout returns 409 instead of a duplicate.
- */
 export function deterministicEventId(orgId, meetingId, revision = 0) {
     return `nova${Number(orgId)}m${Number(meetingId)}r${Number(revision)}`.toLowerCase();
 }
@@ -195,7 +191,6 @@ export function getCalendarProvider() {
     return cachedProvider;
 }
 
-/** Test seam: inject a fake provider; pass null to restore the configured one. */
 export function setCalendarProviderForTests(provider) {
     overrideProvider = provider;
 }

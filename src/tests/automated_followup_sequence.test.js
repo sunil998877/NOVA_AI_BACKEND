@@ -247,4 +247,3 @@ describe("Automated Cold Email Follow-Up Sequence Suite", () => {
         assert.equal(afterSuppression.status, "stopped_do_not_contact");
     });
 });
-

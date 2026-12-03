@@ -1,5 +1,6 @@
 import { REPLY_INTENTS, REPLY_ROUTES } from "../../schema/inbound-email.schema.js";
 import { ASE_OUTCOMES, normalizeChannelOutcome } from "./outcomeNormalizer.service.js";
+import { createChatCompletion } from "../../controllers/OpenAI/client.js";
 
 export const REVIEW_FLAGS = Object.freeze({
     COMPLAINT: "COMPLAINT",
@@ -103,7 +104,6 @@ function buildResult(intent, confidence, evidence, method, text, subject) {
     };
 }
 
-/** Deterministic classification; safe to call without network access. */
 export function classifyReplyIntent(body = "", { subject = "" } = {}) {
     const text = `${subject ? `${subject}\n` : ""}${body || ""}`.slice(0, 6000);
     const subjectOnlyAutoReply = AUTO_REPLY.test(String(subject || ""));
@@ -114,18 +114,15 @@ export function classifyReplyIntent(body = "", { subject = "" } = {}) {
     return buildResult(rule.intent, rule.confidence, rule.evidence, "rules", text, subject);
 }
 
-/**
- * Rules first; the model is only consulted when the rules return OTHER, and it may only move a reply toward
- * suppression or human review — it can never relax an opt-out, complaint, or sensitive-topic decision.
- */
 export async function classifyReplyIntentWithModel(body = "", { subject = "", client = null, model = process.env.ASE_REPLY_MODEL || "gpt-4o-mini" } = {}) {
     const base = classifyReplyIntent(body, { subject });
     if (base.intent !== REPLY_INTENTS.OTHER || !client || base.reviewFlags.includes(REVIEW_FLAGS.AUTO_REPLY)) return base;
     try {
-        const response = await client.chat.completions.create({
-            model,
+        const response = await createChatCompletion(client, {
+            role: "scoring",
+            reasoningEffort: "low",
             temperature: 0,
-            response_format: { type: "json_object" },
+            responseFormat: { type: "json_object" },
             messages: [
                 {
                     role: "system",

@@ -1,6 +1,9 @@
 import { canAutoDispatch, getOperatingMode } from "./operatingMode.service.js";
 import { enqueuePendingApproval } from "./approvalQueue.service.js";
 import { applyHotLeadAssignment } from "./routingAssign.service.js";
+import { evaluateOutboundEmailApproval, approvalPayloadFromEvaluation } from "./emailApprovalEngine.service.js";
+import { recordEmailApprovalDecision } from "./emailApprovalAudit.service.js";
+import { revalidateBeforeSend } from "./emailComplianceGate.service.js";
 
 async function assignRepIfMissing(lead) {
     if (lead.assigned_rep_id) return lead;
@@ -13,10 +16,104 @@ async function assignRepIfMissing(lead) {
     }
 }
 
+function outreachDraftFromLead(lead) {
+    const meta = lead?.metadata && typeof lead.metadata === "object" ? lead.metadata : {};
+    return meta.outreach_email || null;
+}
+
 export async function applyOperatingModeGate(lead, action, options = {}) {
     const orgId = Number(lead?.organization_id || options.organizationId || 1);
+    const act = String(action || "").toUpperCase();
+    const mode = options.mode || await getOperatingMode(orgId);
+
+    if (act === "EMAIL" && !options.approved && !options.manual) {
+        const draft = options.draft || outreachDraftFromLead(lead) || {};
+        const evaluation = await evaluateOutboundEmailApproval({
+            lead,
+            draft,
+            mode,
+            emailApprovalMode: options.emailApprovalMode || null,
+            context: options.riskContext || {},
+            options: { cadence: false, bypassCooldown: Boolean(options.bypassCooldown) },
+        });
+
+        await recordEmailApprovalDecision({
+            organizationId: orgId,
+            leadId: lead.id,
+            evaluation,
+            previousStatus: null,
+            extra: { source: options.source || "scheduler" },
+            createApprovalRow: evaluation.canAutoSend || evaluation.blocked,
+        }).catch(() => {});
+
+        if (evaluation.blocked) {
+            return {
+                allowed: false,
+                reason: evaluation.reason,
+                enqueue: false,
+                assignRep: false,
+                mode,
+                queued: false,
+                approval: null,
+                risk: evaluation,
+                blocked: true,
+            };
+        }
+
+        if (evaluation.canAutoSend) {
+            const preSend = await revalidateBeforeSend(lead, draft, { organizationId: orgId });
+            if (!preSend.passed) {
+                return {
+                    allowed: false,
+                    reason: preSend.reason,
+                    enqueue: false,
+                    assignRep: false,
+                    mode,
+                    queued: false,
+                    approval: null,
+                    risk: evaluation,
+                    blocked: true,
+                };
+            }
+            return {
+                allowed: true,
+                reason: evaluation.reason,
+                enqueue: false,
+                assignRep: false,
+                mode,
+                queued: false,
+                approval: null,
+                risk: evaluation,
+                autoApproved: true,
+            };
+        }
+
+        const queued = await enqueuePendingApproval({
+            organizationId: orgId,
+            leadId: lead.id,
+            action: "EMAIL",
+            payload: approvalPayloadFromEvaluation(evaluation, {
+                source: options.source || "risk_engine",
+                next_action_time: lead.next_action_time || null,
+                subject: draft.subject || null,
+                preview: String(draft.text || "").slice(0, 280),
+            }),
+        });
+        return {
+            allowed: false,
+            reason: evaluation.reason,
+            enqueue: true,
+            assignRep: false,
+            mode,
+            queued: Boolean(queued.approval),
+            approval: queued.approval,
+            risk: evaluation,
+        };
+    }
+
     const verdict = await canAutoDispatch(action, {
         organizationId: orgId,
+        mode,
         approved: Boolean(options.approved),
         manual: Boolean(options.manual),
     });
@@ -32,7 +129,7 @@ export async function applyOperatingModeGate(lead, action, options = {}) {
             leadId: lead.id,
             action,
             payload: {
-                source: "scheduler",
+                source: options.source || "scheduler",
                 next_action_time: lead.next_action_time || null,
             },
         });

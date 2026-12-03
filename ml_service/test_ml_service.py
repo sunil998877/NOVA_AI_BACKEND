@@ -3,7 +3,6 @@ import unittest
 from ml_service.features import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, scale_vector
 from ml_service.train_heads import conversion_target, teacher_action
 
-
 class FeatureContractTests(unittest.TestCase):
     def test_schema_is_twelve_features(self):
         self.assertEqual(FEATURE_SCHEMA_VERSION, "v2.0")
@@ -50,7 +49,6 @@ class FeatureContractTests(unittest.TestCase):
             "email_opens": 0,
             "engagement_score": 10,
         }), 1)
-
 
 if __name__ == "__main__":
     unittest.main()

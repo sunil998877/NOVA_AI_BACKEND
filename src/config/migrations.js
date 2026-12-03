@@ -664,7 +664,7 @@ async function migrateMukhStyleEmailEngine(pool) {
 export async function migrateLeadEventIdempotency(pool) {
     try {
         const [cols] = await pool.query(
-            `SELECT COLUMN_NAME FROM information_schema.COLUMNS 
+            `SELECT COLUMN_NAME FROM information_schema.COLUMNS
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'lead_events'`
         );
         const colSet = new Set(cols.map((r) => r.COLUMN_NAME));
@@ -802,8 +802,31 @@ export async function runMigrations(pool) {
         migrateUncheckedVoiceConsentToUnknown(pool),
         migrateLeadPhoneInternational(pool),
         migrateCadenceScale(pool),
+        migrateEmailAccountManagement(pool),
     ]);
     await migrateLeadHandoffStatus(pool);
+    await migrateAseApprovalRiskStatuses(pool);
+}
+
+async function migrateAseApprovalRiskStatuses(pool) {
+    try {
+        const [rows] = await pool.query(
+            `SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ase_approvals' AND COLUMN_NAME = 'status'
+             LIMIT 1`
+        );
+        const colType = String(rows[0]?.COLUMN_TYPE || "");
+        if (!colType.includes("AUTO_APPROVED") || !colType.includes("BLOCKED")) {
+            await pool.query(
+                `ALTER TABLE ase_approvals
+                 MODIFY COLUMN status ENUM('PENDING','APPROVED','AUTO_APPROVED','HELD','REJECTED','BLOCKED','EXPIRED')
+                 NOT NULL DEFAULT 'PENDING'`
+            );
+            console.log("[Migration] Extended ase_approvals.status with AUTO_APPROVED and BLOCKED");
+        }
+    } catch (error) {
+        console.warn("[Migration] migrateAseApprovalRiskStatuses warning:", error.message);
+    }
 }
 
 async function migrateLeadHandoffStatus(pool) {
@@ -943,4 +966,64 @@ async function migrateOrgOperatingMode(pool) {
     }
 }
 
+async function migrateEmailAccountManagement(pool) {
+    try {
+        const [senderCols] = await pool.query(
+            `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sender_accounts'`
+        );
+        const existingSender = new Set(senderCols.map((c) => c.COLUMN_NAME));
+        const senderAdditions = [
+            ["scope", "ENUM('organization', 'user') NOT NULL DEFAULT 'organization' AFTER user_id"],
+            ["provider", "VARCHAR(64) NOT NULL DEFAULT 'custom' AFTER scope"],
+            ["auth_type", "ENUM('smtp', 'oauth2') NOT NULL DEFAULT 'smtp' AFTER provider"],
+            ["is_default", "TINYINT(1) NOT NULL DEFAULT 0 AFTER auth_type"],
+            ["oauth_access_token_encrypted", "TEXT NULL AFTER password_encrypted"],
+            ["oauth_refresh_token_encrypted", "TEXT NULL AFTER oauth_access_token_encrypted"],
+            ["oauth_expires_at", "DATETIME NULL AFTER oauth_refresh_token_encrypted"],
+            ["oauth_scopes", "TEXT NULL AFTER oauth_expires_at"],
+            ["imap_host", "VARCHAR(255) NULL AFTER oauth_scopes"],
+            ["imap_port", "INT NULL AFTER imap_host"],
+            ["imap_secure", "TINYINT(1) NULL AFTER imap_port"],
+            ["disconnected_at", "DATETIME NULL AFTER verified_at"],
+        ];
+        for (const [col, def] of senderAdditions) {
+            if (!existingSender.has(col)) {
+                await pool.query(`ALTER TABLE sender_accounts ADD COLUMN ${col} ${def}`);
+                console.log(`[Migration] Added column '${col}' to sender_accounts`);
+            }
+        }
 
+        const [senderIdx] = await pool.query(
+            `SELECT INDEX_NAME FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'sender_accounts'`
+        );
+        const existingIdx = new Set(senderIdx.map((i) => i.INDEX_NAME));
+        if (!existingIdx.has("idx_sender_accounts_scope_org")) {
+            await pool.query("CREATE INDEX idx_sender_accounts_scope_org ON sender_accounts (organization_id, scope, status)");
+        }
+        if (!existingIdx.has("idx_sender_accounts_scope_user")) {
+            await pool.query("CREATE INDEX idx_sender_accounts_scope_user ON sender_accounts (organization_id, user_id, scope, status)");
+        }
+
+        const [campCols] = await pool.query(
+            `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'campaigns'`
+        );
+        const existingCamp = new Set(campCols.map((c) => c.COLUMN_NAME));
+        if (!existingCamp.has("allow_mailbox_rotation")) {
+            await pool.query("ALTER TABLE campaigns ADD COLUMN allow_mailbox_rotation TINYINT(1) NOT NULL DEFAULT 0 AFTER sender_account_id");
+        }
+        if (!existingCamp.has("organization_id")) {
+            await pool.query("ALTER TABLE campaigns ADD COLUMN organization_id INT NOT NULL DEFAULT 1 AFTER allow_mailbox_rotation");
+            await pool.query(
+                `UPDATE campaigns c
+                 JOIN users u ON u.id = c.user_id
+                 SET c.organization_id = COALESCE(u.organization_id, 1)
+                 WHERE u.organization_id IS NOT NULL`
+            );
+        }
+    } catch (error) {
+        console.warn("[Migration] migrateEmailAccountManagement warning:", error.message);
+    }
+}

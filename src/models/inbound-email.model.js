@@ -49,7 +49,6 @@ export const InboundEmail = {
         return rows.map(toInbound);
     },
 
-    /** Inserts once per (organization, message id); a webhook retry returns the stored row with created=false. */
     async recordOnce(data) {
         const orgId = Number(data.organization_id);
         try {

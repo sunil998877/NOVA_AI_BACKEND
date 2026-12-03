@@ -144,7 +144,7 @@ export const DEFAULT_CADENCE_SETTINGS = Object.freeze({
     busyRetryIntervalMinutes: 240,
     voicemailAction: "EMAIL",
     emailAfterRetryDelayMinutes: 30,
-    emailApprovalMode: "MANUAL",
+    emailApprovalMode: "AUTO",
     allowEmailAfterFailedCall: false,
     maxTotalCalls: 4,
     maxTotalEmails: 4,

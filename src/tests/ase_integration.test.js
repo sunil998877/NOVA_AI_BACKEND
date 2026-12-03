@@ -25,7 +25,6 @@ export async function runAseIntegrationTests() {
             await connectDb();
         } catch (_) {}
 
-
         const lead = normalizeLead({
             email: "  Jane.Doe@AcmeEnterprise.com ",
             firstName: "Jane",

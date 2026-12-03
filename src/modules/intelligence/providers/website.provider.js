@@ -52,7 +52,6 @@ export function isBlockedAddress(address) {
     return false;
 }
 
-// Validates every resolved address at connect time so DNS rebinding cannot reach private networks.
 function safeLookup(hostname, options, callback) {
     dns.lookup(hostname, { ...options, all: true }, (err, addresses) => {
         if (err) return callback(err);
@@ -68,7 +67,7 @@ function safeLookup(hostname, options, callback) {
     });
 }
 
-function requestOnce(url, acceptType = HTML_TYPE, timeoutMs = FETCH_TIMEOUT_MS) {
+function requestOnce(url, acceptType = HTML_TYPE, timeoutMs = FETCH_TIMEOUT_MS, redirects = 0) {
     return new Promise((resolve, reject) => {
         const parsed = new URL(url);
         if (!["http:", "https:"].includes(parsed.protocol)) return reject(new Error("Unsupported protocol"));
@@ -80,81 +79,77 @@ function requestOnce(url, acceptType = HTML_TYPE, timeoutMs = FETCH_TIMEOUT_MS) 
             timeout: timeoutMs,
             headers: {
                 "User-Agent": USER_AGENT,
-                Accept: acceptType === HTML_TYPE ? "text/html,application/xhtml+xml" : "text/plain,application/xml,text/xml,*/*;q=0.5",
-                "Accept-Encoding": "gzip, deflate, br",
+                Accept: acceptType === HTML_TYPE
+                    ? "text/html,application/xhtml+xml"
+                    : "text/plain,application/xml,text/xml,*/*;q=0.8",
+                "Accept-Encoding": "gzip, deflate",
             },
         }, (res) => {
-            const status = res.statusCode || 0;
-            if (status >= 300 && status < 400 && res.headers.location) {
+            const status = Number(res.statusCode || 0);
+            if ([301, 302, 303, 307, 308].includes(status) && res.headers.location && redirects < MAX_REDIRECTS) {
                 res.resume();
-                return resolve({ redirect: new URL(res.headers.location, url).toString(), status });
+                const next = new URL(res.headers.location, url).toString();
+                return resolve(requestOnce(next, acceptType, timeoutMs, redirects + 1));
             }
-            const type = String(res.headers["content-type"] || "");
-            if (status !== 200 || (type && !acceptType.test(type))) {
+            if (status < 200 || status >= 300) {
                 res.resume();
-                return resolve({ status, body: null });
+                return reject(new Error(`HTTP ${status}`));
             }
-            const encoding = String(res.headers["content-encoding"] || "").toLowerCase();
-            const decoder = encoding === "gzip" || encoding === "x-gzip" ? zlib.createGunzip()
-                : encoding === "br" ? zlib.createBrotliDecompress()
-                : encoding === "deflate" ? zlib.createInflate()
-                : null;
-            const stream = decoder ? res.pipe(decoder) : res;
             const chunks = [];
             let size = 0;
-            let done = false;
-            const finish = () => {
-                if (done) return;
-                done = true;
-                resolve({ status, body: Buffer.concat(chunks).toString("utf8"), url });
-            };
+            const encoding = String(res.headers["content-encoding"] || "").toLowerCase();
+            const stream = encoding === "gzip"
+                ? res.pipe(zlib.createGunzip())
+                : encoding === "deflate"
+                    ? res.pipe(zlib.createInflate())
+                    : res;
             stream.on("data", (chunk) => {
-                if (size >= MAX_BYTES) return;
                 size += chunk.length;
-                chunks.push(chunk);
-                if (size >= MAX_BYTES) {
-                    finish();
+                if (size > MAX_BYTES) {
                     req.destroy();
+                    return reject(new Error("Response too large"));
                 }
+                chunks.push(chunk);
             });
-            stream.on("end", finish);
-            stream.on("close", finish);
-            stream.on("error", finish);
+            stream.on("end", () => {
+                resolve({
+                    url,
+                    status,
+                    contentType: String(res.headers["content-type"] || ""),
+                    body: Buffer.concat(chunks).toString("utf8"),
+                });
+            });
+            stream.on("error", reject);
         });
-        req.on("timeout", () => req.destroy(new Error("Fetch timeout")));
+        req.on("timeout", () => {
+            req.destroy();
+            reject(new Error("Request timeout"));
+        });
         req.on("error", reject);
     });
 }
 
-async function fetchWithRedirects(url, acceptType, timeoutMs) {
-    let current = url;
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-        const res = await requestOnce(current, acceptType, timeoutMs);
-        if (res.redirect) {
-            current = res.redirect;
-            continue;
-        }
-        return res.body ? { url: res.url || current, body: res.body } : null;
-    }
-    return null;
-}
-
-export async function fetchHtml(url, { timeoutMs } = {}) {
-    const res = await fetchWithRedirects(url, HTML_TYPE, timeoutMs);
-    return res ? { url: res.url, html: res.body } : null;
-}
-
-async function fetchText(url) {
+async function fetchText(url, timeoutMs = FETCH_TIMEOUT_MS) {
     try {
-        const res = await fetchWithRedirects(url, TEXT_TYPE);
+        const res = await requestOnce(url, TEXT_TYPE, timeoutMs);
         return res?.body || null;
     } catch {
         return null;
     }
 }
 
+export async function fetchHtml(url, { timeoutMs = FETCH_TIMEOUT_MS } = {}) {
+    const res = await requestOnce(url, HTML_TYPE, timeoutMs);
+    if (!HTML_TYPE.test(res.contentType) && !/<html[\s>]/i.test(res.body || "")) {
+        throw new Error("Not HTML");
+    }
+    return { url: res.url, html: res.body };
+}
+
 function patternToRegex(pattern) {
-    const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+    const escaped = String(pattern || "")
+        .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+        .replace(/\*/g, ".*");
     return new RegExp(`^${escaped.endsWith("\\$") ? `${escaped.slice(0, -2)}$` : escaped}`);
 }
 
@@ -294,7 +289,7 @@ export function extractPageFacts(html, url) {
         listItems,
         excerpt: paragraphs.join(" ").slice(0, 2000),
         links: internal.filter((link) => classifyPage(link)),
-        outboundLinks: [...new Set(anchors.filter((href) => /^https?:\/\//i.test(href)))].slice(0, 200),
+        outboundLinks: [...new Set(anchors.filter((href) => /^https?:\/\//.test(href)))],
         jobBoardHints: [...new Set(source.match(/[a-z.-]*(?:greenhouse\.io|lever\.co|ashbyhq\.com|workable\.com|smartrecruiters\.com)\/[^"'\s<>]{1,120}/gi) || [])].slice(0, 20),
         technologies: detectTechnologies(source, url),
         loginForm: /<input\b[^>]*type\s*=\s*["']?password/i.test(source),
@@ -304,7 +299,6 @@ export function extractPageFacts(html, url) {
 
 const PLACEHOLDER_TITLE = /\b(sogo|roundcube|zimbra web client|squirrelmail|horde|outlook web app|webmail|e-?mail system|mail server|cpanel|plesk|index of \/|default (web site |server )?page|welcome to nginx|it works!|domain (is )?for sale|parked domain|this domain is parked|coming soon|under construction|account suspended|site not found)\b/i;
 
-// A webmail login, parked domain or default server page says nothing about the company's business.
 export function isPlaceholderPage(page) {
     if (!page) return true;
     if ((page.links || []).length >= 3) return false;
@@ -383,7 +377,6 @@ export function htmlToText(html) {
         .replace(/<\/(p|div|li|h[1-6]|br|tr|section|article)>/gi, "\n"));
 }
 
-// Fetches one third-party page (e.g. a news article) for quote verification, honoring its robots.txt.
 export async function fetchCitedPage(url) {
     let parsed;
     try {

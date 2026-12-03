@@ -24,12 +24,6 @@ export class HandoffStatusError extends Error {
     }
 }
 
-/**
- * Detection paths (voice/email interest, callback, transfer) only move a lead's handoff status
- * forward; they never downgrade a meeting. The meeting service passes `authoritative: true`
- * because it owns MEETING_* transitions, and MEETING_BOOKED additionally requires a calendar
- * confirmation (event id) so interest can never be reported as a booked meeting.
- */
 export function shouldApplyHandoffStatus(current, next, { authoritative = false } = {}) {
     if (!Object.hasOwn(RANK, next)) return false;
     if (current === next) return false;

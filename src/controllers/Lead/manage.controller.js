@@ -475,7 +475,7 @@ export const approveAndSendLeadEmail = asyncHandler(async (req, res) => {
 
     try {
         const prepared = await prepareLeadApproval(orgId, lead.id, userId, { actionType: "EMAIL" });
-        // approved = AI_RECOMMENDED gate; manual = HUMAN_ESCALATION gate; force = skip timing/cadence intercept
+
         const result = await aseScheduler.processLeadAction(prepared.lead, {
             approved: true,
             force: true,
@@ -493,4 +493,3 @@ export const approveAndSendLeadEmail = asyncHandler(async (req, res) => {
         return res.status(err.status || 500).json({ error: err.message || "Could not send email" });
     }
 });
-

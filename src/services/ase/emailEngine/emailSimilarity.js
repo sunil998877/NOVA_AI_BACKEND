@@ -69,16 +69,14 @@ export function checkSimilarity({ subject, text }, { firstName, company, history
     let orgSimilarity = 0;
     let identical = 0;
     let sameOpening = 0;
-    let sameSubject = 0;
     for (const item of orgRecent) {
         if (item.hash && item.hash === fingerprint.hash) identical += 1;
         if (item.opening && textSimilarity(item.opening, fingerprint.opening) >= SIMILARITY_THRESHOLDS.ORG_OPENING) sameOpening += 1;
-        if (item.subjectKey && item.subjectKey === fingerprint.subjectKey) sameSubject += 1;
         if (item.bodyNormalized) orgSimilarity = Math.max(orgSimilarity, textSimilarity(item.bodyNormalized, normalized));
     }
     if (identical) issues.push("IDENTICAL_BODY_ACROSS_LEADS");
     if (sameOpening >= 2) issues.push("REPEATED_OPENING_ACROSS_LEADS");
-    if (sameSubject >= 3) issues.push("REPEATED_SUBJECT_ACROSS_LEADS");
+
     if (orgSimilarity >= SIMILARITY_THRESHOLDS.ORG_BODY && !identical) issues.push("NEAR_DUPLICATE_ACROSS_LEADS");
 
     return {
