@@ -46,7 +46,7 @@ export function classifySmtpError(error) {
     return { retryable: true, permanent: false };
 }
 
-async function resolveAuthOptions(account, forceRefresh = false) {
+export async function resolveAuthOptions(account, forceRefresh = false) {
     if (account.auth_type === "oauth2") {
         const cfg = getOAuthConfig(account.provider);
         let accessToken = decryptSecret(account.oauth_access_token_encrypted);
@@ -194,6 +194,7 @@ export async function verifySavedAccountConnection(id, orgId = null) {
 }
 
 export const smtpConnectionService = {
+    resolveAuthOptions,
     createFreshTransporter,
     getTransporterForAccount,
     evictTransporterCache,

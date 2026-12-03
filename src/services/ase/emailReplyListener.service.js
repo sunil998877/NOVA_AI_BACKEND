@@ -15,6 +15,9 @@ import { haltOutreachForLead } from "./outreachHalt.service.js";
 import { withCycleLock } from "../queue/cache.service.js";
 import { classifyInboundReply, recordInboundReply } from "./replyApproval.service.js";
 import { REPLY_INTENTS, REPLY_ROUTES } from "../../schema/inbound-email.schema.js";
+import { resolveAuthOptions } from "../email/smtpConnection.service.js";
+import { senderAccountSchema } from "../../schema/sender-account.schema.js";
+import { mapRow } from "../../models/mapRow.js";
 
 function extractCleanReply(text) {
     if (!text) return "";
@@ -148,28 +151,109 @@ class EmailReplyListenerService {
         }, delayMs);
     }
 
+    async buildImapConfigFromAccount(account) {
+        if (!account || account.status !== "active") return null;
+        const host = String(account.imap_host || (account.host ? String(account.host).replace(/^smtp\./i, "imap.") : "")).trim();
+        if (!host) return null;
+        const port = Number(account.imap_port || 993);
+        const secure = account.imap_secure !== undefined && account.imap_secure !== null ? Boolean(account.imap_secure) : port === 993;
+        const authOptions = await resolveAuthOptions(account);
+        if (account.auth_type === "oauth2") {
+            if (!authOptions?.user || !authOptions?.accessToken) return null;
+            return {
+                host,
+                port,
+                secure,
+                user: authOptions.user,
+                auth: { user: authOptions.user, accessToken: authOptions.accessToken },
+                organizationId: Number(account.organization_id || 1),
+                senderAccountId: Number(account.id),
+                isAccount: true,
+            };
+        }
+        if (!authOptions?.user || !authOptions?.pass) return null;
+        return {
+            host,
+            port,
+            secure,
+            user: authOptions.user,
+            auth: { user: authOptions.user, pass: authOptions.pass },
+            organizationId: Number(account.organization_id || 1),
+            senderAccountId: Number(account.id),
+            isAccount: true,
+        };
+    }
+
+    async listActiveAccountMailboxes() {
+        try {
+            const rows = await query(
+                `SELECT ${senderAccountSchema.columns} FROM ${senderAccountSchema.table} WHERE status = 'active' AND imap_host IS NOT NULL AND imap_host != ''`
+            );
+            const configs = [];
+            for (const row of rows) {
+                const account = mapRow(row);
+                const cfg = await this.buildImapConfigFromAccount(account).catch(() => null);
+                if (cfg) configs.push(cfg);
+            }
+            return configs;
+        } catch {
+            return [];
+        }
+    }
+
     async pollInbox() {
         if (this.isPolling || !this.isRunning) return { success: true };
         this.isPolling = true;
 
-        const config = this.getConfig();
-        if (!config.enabled) {
-            this.isPolling = false;
-            return { success: true, skipped: true };
-        }
+        let totalProcessed = 0;
+        let globalResult = { success: true, skipped: true };
 
-        if (isPlaceholder(config.user) || isPlaceholder(config.pass)) {
-            this.logError("CONFIG", "IMAP credentials not configured or using placeholders in Backend/.env");
-            this.isPolling = false;
-            return { success: false, reason: "PLACEHOLDER_CREDENTIALS" };
-        }
+        try {
+            const seenMailboxes = new Set();
+            const config = this.getConfig();
+            if (config.enabled && !isPlaceholder(config.user) && !isPlaceholder(config.pass)) {
+                const key = `${config.host.toLowerCase()}:${config.port}:${config.user.toLowerCase()}`;
+                seenMailboxes.add(key);
+                globalResult = await this.pollSingleMailbox({
+                    ...config,
+                    auth: { user: config.user, pass: config.pass },
+                    organizationId: Number(process.env.IMAP_ORGANIZATION_ID || env.imap?.organizationId || 0) || null,
+                    senderAccountId: null,
+                    isAccount: false,
+                });
+                totalProcessed += Number(globalResult?.processedCount || 0);
+            } else if (config.enabled && (isPlaceholder(config.user) || isPlaceholder(config.pass))) {
+                this.logError("CONFIG", "IMAP credentials not configured or using placeholders in Backend/.env");
+                globalResult = { success: false, reason: "PLACEHOLDER_CREDENTIALS" };
+            }
 
+            const accountMailboxes = await this.listActiveAccountMailboxes();
+            for (const mailbox of accountMailboxes) {
+                if (!this.isRunning) break;
+                const key = `${mailbox.host.toLowerCase()}:${mailbox.port}:${mailbox.user.toLowerCase()}`;
+                if (seenMailboxes.has(key)) continue;
+                seenMailboxes.add(key);
+                const accRes = await this.pollSingleMailbox(mailbox);
+                totalProcessed += Number(accRes?.processedCount || 0);
+            }
+
+            return {
+                success: Boolean(globalResult.success) || accountMailboxes.length > 0,
+                processedCount: totalProcessed,
+                reason: globalResult.reason,
+            };
+        } finally {
+            this.isPolling = false;
+        }
+    }
+
+    async pollSingleMailbox(config) {
         let resolvedHost = config.host;
         try {
             await dns.promises.lookup(resolvedHost, { family: 4 });
         } catch (_) {
             let altResolved = false;
-            const alternatives = ["imap.titan.email", "mail.hostinger.com"];
+            const alternatives = config.isAccount ? [] : ["imap.titan.email", "mail.hostinger.com"];
             for (const alt of alternatives) {
                 try {
                     await dns.promises.lookup(alt, { family: 4 });
@@ -180,7 +264,6 @@ class EmailReplyListenerService {
             }
             if (!altResolved) {
                 this.logError("DNS", `Cannot resolve IMAP host '${config.host}'. Check internet connection or IMAP_HOST.`);
-                this.isPolling = false;
                 return { success: false, reason: "DNS_RESOLUTION_FAILED" };
             }
         }
@@ -189,7 +272,7 @@ class EmailReplyListenerService {
             host: resolvedHost,
             port: config.port,
             secure: config.secure,
-            auth: {
+            auth: config.auth || {
                 user: config.user,
                 pass: config.pass,
             },
@@ -258,7 +341,9 @@ class EmailReplyListenerService {
                         const rawRefs = parsed.references;
                         const references = Array.isArray(rawRefs) ? rawRefs : (typeof rawRefs === "string" ? [rawRefs] : []);
 
-                        if (fromAddress && fromAddress !== config.user.toLowerCase()) {
+                        const isNovaSent = Boolean(parsed.headers?.has("x-nova-delivery-id") || parsed.headers?.has("x-nova-sender-id"));
+                        const isSelfReply = Boolean(inReplyTo || references.length || /^re:/i.test(subject));
+                        if (fromAddress && !isNovaSent && (fromAddress !== config.user.toLowerCase() || isSelfReply)) {
                             const result = await this.handleIncomingReply({
                                 from: fromAddress,
                                 to: toAddress,
@@ -269,6 +354,8 @@ class EmailReplyListenerService {
                                 inReplyTo,
                                 references,
                                 date: parsed.date || new Date(),
+                                organizationId: config.organizationId || null,
+                                senderAccountId: config.senderAccountId || null,
                             });
                             if (result?.processed) {
                                 processedCount++;
@@ -300,7 +387,7 @@ class EmailReplyListenerService {
         } catch (err) {
             const msg = String(err.message || "");
             if (msg.includes("Command failed") || err.authenticationFailed || err.responseStatus === "NO") {
-                this.logError("AUTH", `Authentication failed for user '${config.user}'. Check mailbox credentials in Backend/.env`);
+                this.logError("AUTH", `Authentication failed for user '${config.user}'.`);
             } else if (err.code === "ENOTFOUND" || err.code === "EAI_AGAIN") {
                 this.logError("DNS", `Could not resolve '${config.host}': ${err.message}`);
             } else if (err.code === "ETIMEDOUT" || err.code === "ECONNREFUSED") {
@@ -314,18 +401,16 @@ class EmailReplyListenerService {
             } catch (_) {}
             this.currentClient = null;
             return { success: false, error: msg };
-        } finally {
-            this.isPolling = false;
         }
     }
 
-    async handleIncomingReply({ from, to = null, subject, body, rawText, messageId, inReplyTo = null, references = [], date = null }) {
+    async handleIncomingReply({ from, to = null, subject, body, rawText, messageId, inReplyTo = null, references = [], date = null, organizationId = null, senderAccountId = null }) {
         const cleanFrom = extractEmailAddress(from);
         if (!cleanFrom) return null;
         const parsedDate = date ? new Date(date) : null;
         const receivedAt = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : new Date();
 
-        const mailboxOrgId = Number(process.env.IMAP_ORGANIZATION_ID || env.imap?.organizationId || 0) || null;
+        const mailboxOrgId = Number(organizationId || process.env.IMAP_ORGANIZATION_ID || env.imap?.organizationId || 0) || null;
         const match = await followUpEngine.matchIncomingReply({
             from: cleanFrom,
             to,
@@ -413,6 +498,7 @@ class EmailReplyListenerService {
                     date: receivedAt,
                     inboundEmailId: recorded.inbound?.id || null,
                     classification: replyClass,
+                    senderAccountId: senderAccountId || null,
                 },
                 enrollment || null
             );

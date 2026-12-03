@@ -322,3 +322,58 @@ test("unifiedDeliveryService respects allowGlobalSmtpFallback policy for default
         emailAccountService.getOrgEmailPolicy = origGetPolicy;
     }
 });
+
+test("emailReplyListener builds IMAP configs for active user SMTP and OAuth2 accounts", async () => {
+    const { emailReplyListener } = await import("../services/ase/emailReplyListener.service.js");
+    const { encryptSecret } = await import("../services/email/secretCipher.js");
+
+    const smtpAcc = {
+        id: 41,
+        organization_id: 3,
+        scope: "user",
+        auth_type: "smtp",
+        status: "active",
+        email: "rep@acme.io",
+        username: "rep@acme.io",
+        host: "smtp.acme.io",
+        imap_host: "imap.acme.io",
+        imap_port: 993,
+        imap_secure: 1,
+        password_encrypted: encryptSecret("app-pass-123"),
+    };
+
+    const smtpCfg = await emailReplyListener.buildImapConfigFromAccount(smtpAcc);
+    assert.equal(smtpCfg.host, "imap.acme.io");
+    assert.equal(smtpCfg.port, 993);
+    assert.equal(smtpCfg.secure, true);
+    assert.equal(smtpCfg.auth.user, "rep@acme.io");
+    assert.equal(smtpCfg.auth.pass, "app-pass-123");
+    assert.equal(smtpCfg.organizationId, 3);
+    assert.equal(smtpCfg.senderAccountId, 41);
+
+    const oauthAcc = {
+        id: 42,
+        organization_id: 3,
+        scope: "organization",
+        provider: "gmail",
+        auth_type: "oauth2",
+        status: "active",
+        email: "skp66235@gmail.com",
+        username: "skp66235@gmail.com",
+        imap_host: "imap.gmail.com",
+        imap_port: 993,
+        imap_secure: 1,
+        oauth_access_token_encrypted: encryptSecret("ya29.fresh-token"),
+        oauth_expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+    };
+
+    const oauthCfg = await emailReplyListener.buildImapConfigFromAccount(oauthAcc);
+    assert.equal(oauthCfg.host, "imap.gmail.com");
+    assert.equal(oauthCfg.auth.user, "skp66235@gmail.com");
+    assert.equal(oauthCfg.auth.accessToken, "ya29.fresh-token");
+    assert.equal(oauthCfg.organizationId, 3);
+    assert.equal(oauthCfg.senderAccountId, 42);
+
+    const disconnectedCfg = await emailReplyListener.buildImapConfigFromAccount({ ...smtpAcc, status: "disconnected" });
+    assert.equal(disconnectedCfg, null);
+});

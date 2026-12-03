@@ -230,6 +230,7 @@ export async function ingestReply(lead, payload = {}, { enrollment = null, match
         draft: drafted.draft,
         classification,
         autoSend: payload.autoSend,
+        senderAccountId: payload.senderAccountId || null,
     });
     return { inbound, draft: autoSent?.draft || drafted.draft, classification, duplicate, meeting, autoSent: Boolean(autoSent?.sent) };
 }
@@ -385,7 +386,7 @@ export async function rejectReplyDraft(orgId, draftId, user, { reason = "" } = {
     return updated;
 }
 
-async function deliverClaimedReplyDraft({ orgId, draft, claimed, inbound, lead, user = null, deliver = unifiedDeliveryService.deliverSingle.bind(unifiedDeliveryService) }) {
+async function deliverClaimedReplyDraft({ orgId, draft, claimed, inbound, lead, user = null, senderAccountId = null, deliver = unifiedDeliveryService.deliverSingle.bind(unifiedDeliveryService) }) {
     const headers = {};
     if (inbound?.message_id && !String(inbound.message_id).startsWith("derived_")) {
         headers["In-Reply-To"] = inbound.message_id;
@@ -396,6 +397,7 @@ async function deliverClaimedReplyDraft({ orgId, draft, claimed, inbound, lead, 
         delivery = await deliver({
             orgId,
             userId: user?.id || lead.assigned_rep_id || lead.user_id || null,
+            senderAccountId: senderAccountId || null,
             to: lead.email,
             subject: claimed.subject,
             text: claimed.body_text,
@@ -435,6 +437,7 @@ export async function autoSendReplyIfAutomated({
     draft,
     classification,
     autoSend = undefined,
+    senderAccountId = null,
     resolveMode = (id) => getOperatingMode(id),
     deliver = unifiedDeliveryService.deliverSingle.bind(unifiedDeliveryService),
 } = {}) {
@@ -460,7 +463,7 @@ export async function autoSendReplyIfAutomated({
     });
     if (!claimed) return { sent: false, draft: approved };
 
-    const res = await deliverClaimedReplyDraft({ orgId, draft: approved, claimed, inbound, lead: contactable, user: null, deliver });
+    const res = await deliverClaimedReplyDraft({ orgId, draft: approved, claimed, inbound, lead: contactable, user: null, senderAccountId, deliver });
     return { sent: res.delivery?.status === "SUCCEEDED", ...res };
 }
 
