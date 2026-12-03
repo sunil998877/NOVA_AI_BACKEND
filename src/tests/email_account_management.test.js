@@ -152,3 +152,173 @@ test("EmailAccountService enforces strict user and organization access isolation
     assert.equal(emailAccountService.canManageAccount(orgAccount, orgAdmin), true);
     assert.equal(emailAccountService.canAccessAccount(orgAccount, otherOrgAdmin), false);
 });
+
+test("unifiedDeliveryService uses explicit selected sender and never silently falls back", async () => {
+    const { unifiedDeliveryService } = await import("../services/email/unifiedDelivery.service.js");
+    const { SenderAccount } = await import("../models/sender-account.model.js");
+    const { Suppression } = await import("../models/suppression.model.js");
+
+    const origFindById = SenderAccount.findById;
+    const origResetLimits = SenderAccount.resetLimitsIfNeeded;
+    const origReserve = SenderAccount.reserveSenderCapacity;
+    const origSelectNext = SenderAccount.selectNextAvailableSender;
+    const origFallback = SenderAccount.getDefaultFallbackSender;
+    const origIsSuppressed = Suppression.isSuppressed;
+
+    let fallbackCalled = false;
+    let randomSelectCalled = false;
+
+    try {
+        Suppression.isSuppressed = async () => false;
+        SenderAccount.resetLimitsIfNeeded = async () => {};
+        SenderAccount.reserveSenderCapacity = async () => true;
+        SenderAccount.selectNextAvailableSender = async () => {
+            randomSelectCalled = true;
+            return { id: 99, name: "Other", email: "other@example.com", status: "active", daily_limit: 200, hourly_limit: 50, current_day_sends: 0, current_hour_sends: 0 };
+        };
+        SenderAccount.getDefaultFallbackSender = () => {
+            fallbackCalled = true;
+            return { id: 0, name: "Global", email: "global@example.com", status: "active", is_fallback: true };
+        };
+
+        const mortalAccount = {
+            id: 22,
+            organization_id: 1,
+            name: "Mortal",
+            email: "mortal73150@gmail.com",
+            status: "active",
+            daily_limit: 500,
+            hourly_limit: 100,
+            current_day_sends: 0,
+            current_hour_sends: 0,
+        };
+
+        SenderAccount.findById = async (id, orgId) => (Number(id) === 22 && Number(orgId) === 1 ? mortalAccount : null);
+
+        const okRes = await unifiedDeliveryService.deliverSingle({
+            orgId: 1,
+            to: "prospect@example.com",
+            subject: "Hello",
+            html: "<p>Hi</p>",
+            text: "Hi",
+            fromAddress: "\"Old Campaign\" <old@example.com>",
+            senderAccountId: 22,
+        });
+
+        assert.equal(okRes.status, "SUCCEEDED");
+        assert.equal(okRes.senderAccountId, 22);
+        assert.equal(okRes.senderEmail, "mortal73150@gmail.com");
+        assert.equal(randomSelectCalled, false);
+        assert.equal(fallbackCalled, false);
+
+        SenderAccount.findById = async () => ({ ...mortalAccount, status: "disconnected" });
+        const inactiveRes = await unifiedDeliveryService.deliverSingle({
+            orgId: 1,
+            to: "prospect@example.com",
+            subject: "Hello",
+            html: "<p>Hi</p>",
+            text: "Hi",
+            senderAccountId: 22,
+        });
+
+        assert.equal(inactiveRes.success, false);
+        assert.equal(inactiveRes.status, "FAILED");
+        assert.equal(inactiveRes.code, "SENDER_INACTIVE");
+        assert.equal(randomSelectCalled, false);
+        assert.equal(fallbackCalled, false);
+    } finally {
+        Suppression.isSuppressed = origIsSuppressed;
+        SenderAccount.findById = origFindById;
+        SenderAccount.resetLimitsIfNeeded = origResetLimits;
+        SenderAccount.reserveSenderCapacity = origReserve;
+        SenderAccount.selectNextAvailableSender = origSelectNext;
+        SenderAccount.getDefaultFallbackSender = origFallback;
+    }
+});
+
+test("unifiedDeliveryService respects allowGlobalSmtpFallback policy for default SMTP and user SMTP", async () => {
+    const { unifiedDeliveryService } = await import("../services/email/unifiedDelivery.service.js");
+    const { SenderAccount } = await import("../models/sender-account.model.js");
+    const { Suppression } = await import("../models/suppression.model.js");
+    const { emailAccountService } = await import("../services/email/emailAccount.service.js");
+
+    const origSelectNext = SenderAccount.selectNextAvailableSender;
+    const origFallback = SenderAccount.getDefaultFallbackSender;
+    const origIsSuppressed = Suppression.isSuppressed;
+    const origGetSelected = emailAccountService.getSelectedSenderId;
+    const origGetPolicy = emailAccountService.getOrgEmailPolicy;
+    const origReserve = SenderAccount.reserveSenderCapacity;
+
+    try {
+        Suppression.isSuppressed = async () => false;
+        emailAccountService.getSelectedSenderId = async () => null;
+        SenderAccount.reserveSenderCapacity = async () => true;
+        SenderAccount.selectNextAvailableSender = async () => null;
+        SenderAccount.getDefaultFallbackSender = () => ({
+            id: 0,
+            name: "Global SMTP",
+            email: "global@nova.test",
+            status: "active",
+            is_fallback: true,
+        });
+
+        emailAccountService.getOrgEmailPolicy = async () => ({
+            allowGlobalSmtpFallback: true,
+            defaultSenderPriority: "user_then_org",
+        });
+
+        const fallbackAllowed = await unifiedDeliveryService.deliverSingle({
+            orgId: 1,
+            to: "prospect@example.com",
+            subject: "Hello",
+            html: "<p>Hi</p>",
+            text: "Hi",
+        });
+        assert.equal(fallbackAllowed.status, "SUCCEEDED");
+        assert.equal(fallbackAllowed.senderEmail, "global@nova.test");
+
+        emailAccountService.getOrgEmailPolicy = async () => ({
+            allowGlobalSmtpFallback: false,
+            defaultSenderPriority: "user_then_org",
+        });
+
+        const fallbackBlocked = await unifiedDeliveryService.deliverSingle({
+            orgId: 1,
+            to: "prospect@example.com",
+            subject: "Hello",
+            html: "<p>Hi</p>",
+            text: "Hi",
+        });
+        assert.equal(fallbackBlocked.success, false);
+
+        SenderAccount.selectNextAvailableSender = async (_orgId, opts) => ({
+            id: 31,
+            name: "User SMTP",
+            email: `user-${opts?.userId || 0}@acme.test`,
+            status: "active",
+            daily_limit: 200,
+            hourly_limit: 50,
+            current_day_sends: 0,
+            current_hour_sends: 0,
+        });
+
+        const userSmtp = await unifiedDeliveryService.deliverSingle({
+            orgId: 1,
+            userId: 42,
+            to: "prospect@example.com",
+            subject: "Hello",
+            html: "<p>Hi</p>",
+            text: "Hi",
+        });
+        assert.equal(userSmtp.status, "SUCCEEDED");
+        assert.equal(userSmtp.senderAccountId, 31);
+        assert.equal(userSmtp.senderEmail, "user-42@acme.test");
+    } finally {
+        Suppression.isSuppressed = origIsSuppressed;
+        SenderAccount.selectNextAvailableSender = origSelectNext;
+        SenderAccount.getDefaultFallbackSender = origFallback;
+        SenderAccount.reserveSenderCapacity = origReserve;
+        emailAccountService.getSelectedSenderId = origGetSelected;
+        emailAccountService.getOrgEmailPolicy = origGetPolicy;
+    }
+});

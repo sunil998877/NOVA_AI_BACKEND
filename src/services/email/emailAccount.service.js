@@ -294,6 +294,7 @@ export async function disconnectAccount(id, user) {
          WHERE id = ? AND organization_id = ?`,
         [Number(id), orgId]
     );
+    await clearSelectedSender(orgId, Number(id));
     smtpConnectionService.evictTransporterCache(id);
     return getAuthorizedAccount(id, user);
 }
@@ -305,6 +306,7 @@ export async function deleteManagedAccount(id, user) {
     if (!canManageAccount(existing, user)) {
         throw Object.assign(new Error("Forbidden: You cannot delete this email account"), { status: 403 });
     }
+    await clearSelectedSender(orgId, Number(id));
     smtpConnectionService.evictTransporterCache(id);
     return SenderAccount.deleteById(id, orgId);
 }
@@ -324,6 +326,160 @@ export async function getOrgEmailPolicy(orgId) {
         allowGlobalSmtpFallback: emailPolicy.allow_global_smtp_fallback !== undefined ? Boolean(emailPolicy.allow_global_smtp_fallback) : true,
         defaultSenderPriority: emailPolicy.default_sender_priority || "user_then_org",
         rotationEnabled: Boolean(emailPolicy.rotation_enabled),
+        selectedSenderAccountId: emailPolicy.selected_sender_account_id ? Number(emailPolicy.selected_sender_account_id) : null,
+        selectedSenderByUser: emailPolicy.selected_sender_by_user && typeof emailPolicy.selected_sender_by_user === "object"
+            ? emailPolicy.selected_sender_by_user
+            : {},
+    };
+}
+
+export async function getSelectedSenderId(orgId, userId = null) {
+    const policy = await getOrgEmailPolicy(orgId);
+    if (userId && policy.selectedSenderByUser?.[String(userId)]) {
+        return Number(policy.selectedSenderByUser[String(userId)]);
+    }
+    return policy.selectedSenderAccountId || null;
+}
+
+export async function getSelectedSender(user) {
+    const orgId = Number(user?.organization_id || 1);
+    const selectedId = await getSelectedSenderId(orgId, user?.id);
+    if (!selectedId) {
+        return {
+            selectedSenderAccountId: null,
+            account: null,
+            available: false,
+            error: null,
+        };
+    }
+    const raw = await SenderAccount.findById(selectedId, orgId);
+    if (!raw || !canAccessAccount(raw, user)) {
+        return {
+            selectedSenderAccountId: selectedId,
+            account: null,
+            available: false,
+            error: "Previously selected email account is no longer available. Please select an active account.",
+        };
+    }
+    const sanitized = sanitizeSafe(raw);
+    if (raw.status !== "active") {
+        return {
+            selectedSenderAccountId: selectedId,
+            account: sanitized,
+            available: false,
+            error: `Selected email account (${raw.email}) is ${raw.status}. Please reconnect or select another active account.`,
+        };
+    }
+    return {
+        selectedSenderAccountId: raw.id,
+        account: sanitized,
+        available: true,
+        error: null,
+    };
+}
+
+export async function clearSelectedSender(orgId, accountId = null, userId = null) {
+    const rows = await query("SELECT settings FROM organizations WHERE id = ? LIMIT 1", [Number(orgId)]);
+    let settings = rows[0]?.settings || {};
+    if (typeof settings === "string") {
+        try {
+            settings = JSON.parse(settings);
+        } catch {
+            settings = {};
+        }
+    }
+    const currentPolicy = settings?.email_policy || {};
+    const byUser = currentPolicy.selected_sender_by_user && typeof currentPolicy.selected_sender_by_user === "object"
+        ? { ...currentPolicy.selected_sender_by_user }
+        : {};
+    let changed = false;
+
+    if (accountId === null && userId !== null) {
+        if (currentPolicy.selected_sender_account_id) {
+            delete currentPolicy.selected_sender_account_id;
+            changed = true;
+        }
+        if (byUser[String(userId)]) {
+            delete byUser[String(userId)];
+            changed = true;
+        }
+    } else if (accountId !== null) {
+        const targetId = Number(accountId);
+        if (Number(currentPolicy.selected_sender_account_id) === targetId) {
+            delete currentPolicy.selected_sender_account_id;
+            changed = true;
+        }
+        for (const [uid, selId] of Object.entries(byUser)) {
+            if (Number(selId) === targetId) {
+                delete byUser[uid];
+                changed = true;
+            }
+        }
+    }
+
+    if (!changed) return;
+    const nextPolicy = { ...currentPolicy, selected_sender_by_user: byUser };
+    const nextSettings = { ...(settings || {}), email_policy: nextPolicy };
+    await execute("UPDATE organizations SET settings = ? WHERE id = ?", [JSON.stringify(nextSettings), Number(orgId)]);
+}
+
+export async function selectSenderAccount(accountId, user) {
+    const orgId = Number(user?.organization_id || 1);
+    if (accountId === null || accountId === undefined || accountId === "") {
+        await clearSelectedSender(orgId, null, user?.id ?? null);
+        return {
+            selectedSenderAccountId: null,
+            account: null,
+            available: false,
+            error: null,
+        };
+    }
+    const id = Number(accountId);
+    if (!Number.isFinite(id) || id <= 0) {
+        throw Object.assign(new Error("Valid senderAccountId is required"), { status: 400 });
+    }
+    const existing = await SenderAccount.findById(id, orgId);
+    if (!existing) {
+        throw Object.assign(new Error("Email account not found in this organization"), { status: 404 });
+    }
+    if (!canAccessAccount(existing, user)) {
+        throw Object.assign(new Error("Forbidden: You do not have permission to select this email account"), { status: 403 });
+    }
+    if (existing.status !== "active") {
+        throw Object.assign(new Error(`Cannot select ${existing.status} email account (${existing.email}). Only active accounts can be selected.`), { status: 400 });
+    }
+
+    const rows = await query("SELECT settings FROM organizations WHERE id = ? LIMIT 1", [orgId]);
+    let settings = rows[0]?.settings || {};
+    if (typeof settings === "string") {
+        try {
+            settings = JSON.parse(settings);
+        } catch {
+            settings = {};
+        }
+    }
+    const currentPolicy = settings?.email_policy || {};
+    const byUser = currentPolicy.selected_sender_by_user && typeof currentPolicy.selected_sender_by_user === "object"
+        ? { ...currentPolicy.selected_sender_by_user }
+        : {};
+
+    const nextPolicy = { ...currentPolicy };
+    if (existing.scope === "user") {
+        byUser[String(user.id)] = id;
+        nextPolicy.selected_sender_by_user = byUser;
+    } else {
+        delete byUser[String(user.id)];
+        nextPolicy.selected_sender_account_id = id;
+        nextPolicy.selected_sender_by_user = byUser;
+    }
+
+    const nextSettings = { ...(settings || {}), email_policy: nextPolicy };
+    await execute("UPDATE organizations SET settings = ? WHERE id = ?", [JSON.stringify(nextSettings), orgId]);
+    return {
+        selectedSenderAccountId: existing.id,
+        account: sanitizeSafe(existing),
+        available: true,
+        error: null,
     };
 }
 
@@ -362,4 +518,7 @@ export const emailAccountService = {
     deleteManagedAccount,
     getOrgEmailPolicy,
     updateOrgEmailPolicy,
+    getSelectedSenderId,
+    getSelectedSender,
+    selectSenderAccount,
 };

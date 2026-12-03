@@ -112,12 +112,12 @@ test("Human Escalation never auto-sends", async () => {
     assert.equal(evaluation.canAutoSend, false);
 });
 
-test("medium risk routes to human review under Fully Autonomous default policy", async () => {
+test("medium risk with Good score (65-89) auto-approves under Fully Autonomous", async () => {
     const evaluation = await evaluateOutboundEmailApproval({
         lead,
         draft: highQualityDraft({
-            quality_score: 78,
-            quality_band: "ACCEPTABLE",
+            quality_score: 68,
+            quality_band: "GOOD",
             research_confidence: 72,
             validation_warnings: ["WEAK_COMPANY_PERSONALIZATION", "WEAK_ROLE_RELEVANCE"],
         }),
@@ -125,8 +125,44 @@ test("medium risk routes to human review under Fully Autonomous default policy",
         emailApprovalMode: "AUTO",
         options: { bypassCooldown: true, enforceSendingHours: false, skipDispatchEligibility: true },
     });
+    assert.equal(evaluation.decision, EMAIL_RISK_DECISIONS.AUTO_APPROVE);
+    assert.equal(evaluation.canAutoSend, true);
+});
+
+test("Needs Improvement score (60-64) routes to human review under Fully Autonomous", async () => {
+    const evaluation = await evaluateOutboundEmailApproval({
+        lead,
+        draft: highQualityDraft({
+            quality_score: 62,
+            quality_band: "NEEDS_IMPROVEMENT",
+            research_confidence: 72,
+            validation_warnings: [],
+        }),
+        mode: OPERATING_MODES.FULLY_AUTOMATED,
+        emailApprovalMode: "AUTO",
+        options: { bypassCooldown: true, enforceSendingHours: false, skipDispatchEligibility: true },
+    });
     assert.equal(evaluation.decision, EMAIL_RISK_DECISIONS.HUMAN_REVIEW);
     assert.equal(evaluation.requiresHuman, true);
+    assert.equal(evaluation.canAutoSend, false);
+});
+
+test("Poor score (0-59) blocks sending under Fully Autonomous", async () => {
+    const evaluation = await evaluateOutboundEmailApproval({
+        lead,
+        draft: highQualityDraft({
+            quality_score: 55,
+            quality_band: "POOR",
+            research_confidence: 72,
+            validation_warnings: [],
+        }),
+        mode: OPERATING_MODES.FULLY_AUTOMATED,
+        emailApprovalMode: "AUTO",
+        options: { bypassCooldown: true, enforceSendingHours: false, skipDispatchEligibility: true },
+    });
+    assert.equal(evaluation.decision, EMAIL_RISK_DECISIONS.BLOCK);
+    assert.equal(evaluation.blocked, true);
+    assert.equal(evaluation.canAutoSend, false);
 });
 
 test("high quality band auto-approves under Fully Autonomous even with soft medium risk", async () => {

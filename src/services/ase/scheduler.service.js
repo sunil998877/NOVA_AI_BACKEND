@@ -330,7 +330,7 @@ class AseScheduler {
         if (!claim.claimed) {
             const existing = claim.existing;
             if (existing && existing.status === "PROCESSING") {
-                const createdAt = new Date(existing.created_at || existing.createdAt || 0).getTime();
+                const createdAt = new Date(existing.executed_at || existing.created_at || existing.createdAt || 0).getTime();
                 if (Date.now() - createdAt > 45000) {
                     await AseExecution.complete(existing.id, "FAILED", { error: "Execution lock expired" });
                     const retry = await AseExecution.claim({
@@ -538,6 +538,8 @@ class AseScheduler {
 
                 result = await emailAdapter.execute(workingLead, "SEND", {
                     approved: Boolean(options.approved || options.manual || dispatchGate.autoApproved),
+                    userId: options.userId || null,
+                    senderAccountId: options.senderAccountId || null,
                 });
 
                 if (result.reviewRequired) {

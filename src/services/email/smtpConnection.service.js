@@ -46,13 +46,14 @@ export function classifySmtpError(error) {
     return { retryable: true, permanent: false };
 }
 
-async function resolveAuthOptions(account) {
+async function resolveAuthOptions(account, forceRefresh = false) {
     if (account.auth_type === "oauth2") {
         const cfg = getOAuthConfig(account.provider);
         let accessToken = decryptSecret(account.oauth_access_token_encrypted);
         const refreshToken = decryptSecret(account.oauth_refresh_token_encrypted);
         const expiresAt = account.oauth_expires_at ? new Date(account.oauth_expires_at).getTime() : 0;
-        const needsRefresh = !accessToken || (expiresAt && expiresAt - Date.now() < 120_000);
+        const ttlMs = expiresAt ? expiresAt - Date.now() : 0;
+        const needsRefresh = forceRefresh || !accessToken || !expiresAt || ttlMs < 120_000 || ttlMs > 75 * 60 * 1000;
 
         if (needsRefresh && refreshToken && cfg.configured) {
             const refreshed = await emailProviderService.refreshOAuthAccessToken(account.provider, refreshToken);
@@ -81,10 +82,10 @@ async function resolveAuthOptions(account) {
     };
 }
 
-export async function buildTransportConfig(account, plainPasswordOverride = null) {
+export async function buildTransportConfig(account, plainPasswordOverride = null, forceRefresh = false) {
     const auth = plainPasswordOverride !== null
         ? { user: account.username, pass: plainPasswordOverride }
-        : await resolveAuthOptions(account);
+        : await resolveAuthOptions(account, forceRefresh);
 
     return {
         host: account.host,
@@ -95,13 +96,22 @@ export async function buildTransportConfig(account, plainPasswordOverride = null
             rejectUnauthorized: false,
             ciphers: account.tls_ciphers || undefined,
         },
-        connectionTimeout: 12_000,
-        greetingTimeout: 10_000,
-        socketTimeout: 15_000,
+        connectionTimeout: 8_000,
+        greetingTimeout: 6_000,
+        socketTimeout: 10_000,
     };
 }
 
+export async function createFreshTransporter(account, forceRefresh = false) {
+    const baseConfig = await buildTransportConfig(account, null, forceRefresh);
+    return nodemailer.createTransport(baseConfig);
+}
+
 export async function getTransporterForAccount(account) {
+    if (account?.auth_type === "oauth2") {
+        return createFreshTransporter(account);
+    }
+
     const cacheKey = buildCacheKey(account);
     if (transporterCache.has(cacheKey)) {
         return transporterCache.get(cacheKey);
@@ -184,6 +194,7 @@ export async function verifySavedAccountConnection(id, orgId = null) {
 }
 
 export const smtpConnectionService = {
+    createFreshTransporter,
     getTransporterForAccount,
     evictTransporterCache,
     classifySmtpError,

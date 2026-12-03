@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { BaseChannelAdapter } from "./base.adapter.js";
 import { unifiedDeliveryService } from "../../email/unifiedDelivery.service.js";
+import { emailAccountService } from "../../email/emailAccount.service.js";
 import { env } from "../../../config/env.js";
 import { draftCompanyPersonalizedEmail } from "../leadEmailDrafter.service.js";
 import { Lead } from "../../../models/lead.model.js";
@@ -70,7 +71,7 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
             const verdict = isSendableDraft(outgoing, { approved: Boolean(payload.approved) });
             if (!verdict.sendable) {
                 if (lead.id && outgoing !== storedEmail) {
-                    await Lead.updateById(lead.id, { metadata: { ...currentMeta, company_research: companyResearch || currentMeta.company_research || null } }, lead.organization_id || 1).catch(() => {});
+                    await Lead.updateById(lead.id, { metadata: { ...currentMeta, company_research: companyResearch || currentMeta.company_research || null } }, lead.organization_id || 1).catch(() => { });
                 }
                 return {
                     channel: "EMAIL",
@@ -131,7 +132,7 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
             };
             try {
                 await Lead.updateById(lead.id, { metadata: currentMeta }, lead.organization_id || 1);
-            } catch (_) {}
+            } catch (_) { }
         }
         const markSent = async () => {
             if (!lead.id || payload.subject) return;
@@ -191,14 +192,17 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
                 ? JSON.parse(lead.attempt_counters || "{}")
                 : (lead.attempt_counters || {});
             const idempotencyKey = payload.idempotencyKey || `ase_lead_${lead.id}_email_${Number(counters.email || 0)}`;
+            const selectedSenderId = payload.senderAccountId || (await emailAccountService.getSelectedSenderId(lead.organization_id || 1, payload.userId || null).catch(() => null));
             const result = await unifiedDeliveryService.deliverSingle({
                 orgId: lead.organization_id || 1,
+                userId: payload.userId || null,
                 to: lead.email,
                 subject,
                 html: bodyHtml,
                 text: bodyText,
-                fromAddress,
-                replyTo: payload.replyTo || senderEmail,
+                fromAddress: selectedSenderId ? null : fromAddress,
+                replyTo: selectedSenderId ? null : (payload.replyTo || senderEmail),
+                senderAccountId: selectedSenderId || null,
                 leadId: lead.id,
                 idempotencyKey,
             });

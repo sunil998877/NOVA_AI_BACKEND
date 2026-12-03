@@ -455,7 +455,7 @@ export const approveAndSendLeadEmail = asyncHandler(async (req, res) => {
     if (!email?.subject || !email?.text) return res.status(400).json({ error: "No email draft to approve" });
     if (email.sent_at) return res.status(409).json({ error: "This draft was already sent. Regenerate to write the next email." });
 
-    const recheck = await rescoreEditedEmail(lead, { subject: email.subject, text: email.text });
+    const recheck = await rescoreEditedEmail(lead, { subject: email.subject, text: email.text }, { skipModelScoring: true });
     if (recheck.blocked) {
         return res.status(409).json({ error: recheck.block_message, data: { blocked: true, reason: recheck.block_reason } });
     }
@@ -480,16 +480,30 @@ export const approveAndSendLeadEmail = asyncHandler(async (req, res) => {
             approved: true,
             force: true,
             manual: true,
+            userId,
         });
         const fresh = await Lead.findById(lead.id, orgId);
         if (!result?.executed) {
+            await Lead.updateById(lead.id, {
+                metadata: {
+                    ...existing,
+                    outreach_email: { ...email, approvalStatus: email.approvalStatus || "pending" },
+                },
+            }, orgId).catch(() => {});
+            const reverted = await Lead.findById(lead.id, orgId);
             return res.status(400).json({
                 error: result?.reason || "Approved email did not send",
-                data: { lead: fresh, executed: false, approval: prepared.approval },
+                data: { lead: reverted || fresh, executed: false, approval: prepared.approval },
             });
         }
         return res.status(200).json({ data: { lead: fresh, executed: true, approval: prepared.approval } });
     } catch (err) {
+        await Lead.updateById(lead.id, {
+            metadata: {
+                ...existing,
+                outreach_email: { ...email, approvalStatus: email.approvalStatus || "pending" },
+            },
+        }, orgId).catch(() => {});
         return res.status(err.status || 500).json({ error: err.message || "Could not send email" });
     }
 });

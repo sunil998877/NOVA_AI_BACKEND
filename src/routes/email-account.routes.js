@@ -22,6 +22,8 @@ import {
     getOrganizationEmailPolicy,
     updateOrganizationEmailPolicy,
     assignCampaignSenderAccount,
+    getSelectedSender,
+    selectSenderAccount,
 } from "../controllers/EmailAccount/emailAccount.controller.js";
 
 const router = Router();
@@ -37,6 +39,8 @@ router.post("/oauth/:provider/exchange", exchangeOAuthPopup);
 router.get("/organization/policy", getOrganizationEmailPolicy);
 router.put("/organization/policy", requireAseAdmin, updateOrganizationEmailPolicy);
 router.patch("/organization/policy", requireAseAdmin, updateOrganizationEmailPolicy);
+router.get("/selected-sender", getSelectedSender);
+router.put("/select-sender", selectSenderAccount);
 
 router.get("/", listEmailAccounts);
 router.post("/", requireEmailAccountScopePermission, addEmailAccount);

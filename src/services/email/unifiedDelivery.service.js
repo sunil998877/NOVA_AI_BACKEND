@@ -3,6 +3,7 @@ import { EmailDelivery } from "../../models/email-delivery.model.js";
 import { Campaign } from "../../models/campaign.model.js";
 import { Mail } from "../../models/mail.model.js";
 import { smtpConnectionService } from "./smtpConnection.service.js";
+import { emailAccountService } from "./emailAccount.service.js";
 import { checkRecipientCompliance } from "./complianceCheck.service.js";
 import { isTimeInSendingWindow, calculateNextWindowOpening, getPacingDelayMs } from "./pacingWindow.service.js";
 import { toMysqlDateTime } from "../../utils/datetime.js";
@@ -19,6 +20,7 @@ export const unifiedDeliveryService = {
         replyTo = null,
         headers = null,
         senderAccountId = null,
+        userId = null,
         idempotencyKey = null,
         leadId = null,
         campaignId = null,
@@ -33,24 +35,49 @@ export const unifiedDeliveryService = {
             };
         }
 
+        const orgSelectedId = senderAccountId ? null : await emailAccountService.getSelectedSenderId(orgId, userId).catch(() => null);
+        const explicitSenderId = senderAccountId || orgSelectedId || null;
+
         let sender = null;
-        if (senderAccountId) {
-            sender = await SenderAccount.findById(senderAccountId, orgId);
-            if (sender && sender.status === "active") {
-                await SenderAccount.resetLimitsIfNeeded(sender);
-                if (sender.current_day_sends >= sender.daily_limit || sender.current_hour_sends >= sender.hourly_limit) {
-                    sender = null;
-                }
-            } else {
-                sender = null;
+        if (explicitSenderId) {
+            sender = await SenderAccount.findById(explicitSenderId, orgId);
+            if (!sender) {
+                return {
+                    success: false,
+                    status: "FAILED",
+                    code: "SENDER_NOT_FOUND",
+                    error: "Selected email account was not found in this organization",
+                };
+            }
+            if (sender.status !== "active") {
+                return {
+                    success: false,
+                    status: "FAILED",
+                    code: "SENDER_INACTIVE",
+                    error: `Selected email account (${sender.email}) is ${sender.status}. Please reconnect or select another account.`,
+                };
+            }
+            await SenderAccount.resetLimitsIfNeeded(sender);
+            if (sender.current_day_sends >= sender.daily_limit || sender.current_hour_sends >= sender.hourly_limit) {
+                return {
+                    success: false,
+                    status: "FAILED",
+                    code: "SENDER_LIMIT_REACHED",
+                    error: `Selected email account (${sender.email}) has reached its daily or hourly sending limit`,
+                };
             }
         }
 
-        if (!sender) {
-            sender = await SenderAccount.selectNextAvailableSender(orgId);
+        let policy = null;
+        if (!sender && !explicitSenderId) {
+            policy = await emailAccountService.getOrgEmailPolicy(orgId).catch(() => ({ allowGlobalSmtpFallback: true, defaultSenderPriority: "user_then_org" }));
+            sender = await SenderAccount.selectNextAvailableSender(orgId, {
+                userId,
+                priority: policy.defaultSenderPriority || "user_then_org",
+            });
         }
 
-        if (!sender) {
+        if (!sender && !explicitSenderId && (policy?.allowGlobalSmtpFallback !== false)) {
             sender = SenderAccount.getDefaultFallbackSender();
         }
 
@@ -83,8 +110,12 @@ export const unifiedDeliveryService = {
             }
         }
 
-        const effectiveFrom = fromAddress || `"${sender.name}" <${sender.email}>`;
-        const effectiveReplyTo = replyTo || sender.reply_to || sender.email;
+        const effectiveFrom = explicitSenderId
+            ? `"${sender.name}" <${sender.email}>`
+            : (fromAddress || `"${sender.name}" <${sender.email}>`);
+        const effectiveReplyTo = explicitSenderId
+            ? (sender.reply_to || sender.email)
+            : (replyTo || sender.reply_to || sender.email);
         const plainText = text || (html ? html.replace(/<[^>]+>/g, "") : "");
 
         const mailOptions = {
@@ -116,8 +147,31 @@ export const unifiedDeliveryService = {
         }
 
         try {
-            const transporter = await smtpConnectionService.getTransporterForAccount(sender);
-            const info = await transporter.sendMail(mailOptions);
+            let transporter = await smtpConnectionService.getTransporterForAccount(sender);
+            let info;
+            try {
+                info = await transporter.sendMail(mailOptions);
+            } catch (firstErr) {
+                const msg = String(firstErr?.message || "").toLowerCase();
+                const isClosedPool = msg.includes("connection was closed")
+                    || msg.includes("connection closed")
+                    || msg.includes("maximum number of retries")
+                    || msg.includes("econnreset")
+                    || msg.includes("badcredentials")
+                    || msg.includes("535");
+                if (!isClosedPool) throw firstErr;
+                if (sender.id > 0) smtpConnectionService.evictTransporterCache(sender.id);
+                const fresh = await smtpConnectionService.createFreshTransporter(sender, sender?.auth_type === "oauth2");
+                try {
+                    info = await fresh.sendMail(mailOptions);
+                } finally {
+                    try { fresh.close(); } catch (_) {}
+                }
+            } finally {
+                if (sender?.auth_type === "oauth2") {
+                    try { transporter.close(); } catch (_) {}
+                }
+            }
             return {
                 success: true,
                 status: "SUCCEEDED",
@@ -193,7 +247,12 @@ export const unifiedDeliveryService = {
                         await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, 500)));
                     }
 
-                    await EmailDelivery.markSending(delivery.id, campaign.sender_account_id);
+                    const selectedOrgSenderId = (delivery.sender_account_id || campaign.sender_account_id)
+                        ? null
+                        : await emailAccountService.getSelectedSenderId(delivery.organization_id || campaign.organization_id || 1).catch(() => null);
+                    const targetSenderId = delivery.sender_account_id || campaign.sender_account_id || selectedOrgSenderId || null;
+
+                    await EmailDelivery.markSending(delivery.id, targetSenderId);
 
                     const sendRes = await this.deliverSingle({
                         orgId: delivery.organization_id || 1,
@@ -201,10 +260,12 @@ export const unifiedDeliveryService = {
                         subject: delivery.subject,
                         html: delivery.body_html,
                         text: delivery.body_text,
-                        fromAddress: campaign.sender_name && campaign.sender_email ? `"${campaign.sender_name}" <${campaign.sender_email}>` : null,
-                        replyTo: campaign.workMail || campaign.sender_email || undefined,
+                        fromAddress: targetSenderId
+                            ? null
+                            : (campaign.sender_name && campaign.sender_email ? `"${campaign.sender_name}" <${campaign.sender_email}>` : null),
+                        replyTo: targetSenderId ? null : (campaign.workMail || campaign.sender_email || undefined),
                         headers: delivery.headers ? JSON.parse(delivery.headers) : null,
-                        senderAccountId: campaign.sender_account_id || delivery.sender_account_id,
+                        senderAccountId: targetSenderId,
                         idempotencyKey: delivery.idempotency_key,
                         campaignId: campaign.id,
                         mailId: delivery.mail_id,

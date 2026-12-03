@@ -39,10 +39,11 @@ export function getEmailApprovalThresholds() {
     return {
         lowRiskMax: numEnv("ASE_EMAIL_AUTO_MAX_RISK", 20),
         mediumRiskMax: numEnv("ASE_EMAIL_MEDIUM_MAX_RISK", 50),
-        autoMinQuality: numEnv("ASE_EMAIL_AUTO_MIN_QUALITY", 85),
+        autoMinQuality: numEnv("ASE_EMAIL_AUTO_MIN_QUALITY", 65),
+        blockBelowQuality: numEnv("ASE_EMAIL_BLOCK_BELOW_QUALITY", 60),
         autoMinResearchConfidence: numEnv("ASE_EMAIL_AUTO_MIN_RESEARCH", 70),
 
-        fullyAutoQueueMedium: String(process.env.ASE_EMAIL_FULLY_AUTO_QUEUE_MEDIUM || "true").toLowerCase() !== "false",
+        fullyAutoQueueMedium: String(process.env.ASE_EMAIL_FULLY_AUTO_QUEUE_MEDIUM || "false").toLowerCase() === "true",
     };
 }
 

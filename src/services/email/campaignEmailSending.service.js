@@ -1,6 +1,5 @@
 import { Campaign } from "../../models/campaign.model.js";
 import { emailAccountResolverService } from "./emailAccountResolver.service.js";
-import { smtpConnectionService } from "./smtpConnection.service.js";
 import { unifiedDeliveryService } from "./unifiedDelivery.service.js";
 
 export async function validateCampaignSenderSelection({ user, senderAccountId }) {
@@ -49,34 +48,9 @@ export async function sendWithSelectedAccount({
     }
 
     const account = resolution.account;
-    if (account.id > 0 && account.auth_type === "oauth2") {
-        const transporter = await smtpConnectionService.getTransporterForAccount(account);
-        const fromAddress = `"${account.name}" <${account.email}>`;
-        const info = await transporter.sendMail({
-            from: fromAddress,
-            to,
-            subject,
-            html,
-            text: text || (html ? html.replace(/<[^>]+>/g, "") : ""),
-            replyTo: replyTo || account.reply_to || account.email,
-            headers: {
-                "X-Nova-Delivery-Id": idempotencyKey || `nova-${Date.now()}`,
-                "X-Nova-Sender-Id": String(account.id),
-                ...(headers || {}),
-            },
-        });
-        return {
-            success: true,
-            status: "SUCCEEDED",
-            deliveryMethod: "oauth2_smtp",
-            messageId: info.messageId,
-            senderAccountId: account.id,
-            senderEmail: account.email,
-        };
-    }
-
     return unifiedDeliveryService.deliverSingle({
         orgId,
+        userId,
         to,
         subject,
         html,

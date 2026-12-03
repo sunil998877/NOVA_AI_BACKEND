@@ -209,3 +209,18 @@ export const assignCampaignSenderAccount = asyncHandler(async (req, res) => {
     }
     return res.status(200).json({ success: true, data: result.campaign });
 });
+
+export const getSelectedSender = asyncHandler(async (req, res) => {
+    const result = await emailAccountService.getSelectedSender(req.user);
+    return res.status(200).json({ success: true, data: result });
+});
+
+export const selectSenderAccount = asyncHandler(async (req, res) => {
+    const accountId = req.body?.senderAccountId ?? req.body?.accountId;
+    const result = await emailAccountService.selectSenderAccount(accountId, req.user);
+    return res.status(200).json({
+        success: true,
+        message: "Selected sender email account updated",
+        data: result,
+    });
+});

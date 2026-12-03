@@ -14,7 +14,7 @@ import { buildSystemPrompt, buildUserPrompt } from "./emailPrompt.js";
 import { buildProfessionalSystemPrompt, buildProfessionalUserPrompt } from "./professionalEmailPrompt.js";
 import { composeFallbackEmail } from "./emailComposer.js";
 import { composeProfessionalFallbackEmail } from "./professionalEmailComposer.js";
-import { CONVERSATION_BLOCKERS, MIN_ACCEPTABLE_SCORE, scoreEmail, scoreEmailWithOpenAi, usedFactRefs } from "./emailScoring.js";
+import { CONVERSATION_BLOCKERS, MIN_ACCEPTABLE_SCORE, MIN_AUTO_SEND_SCORE, scoreEmail, scoreEmailWithOpenAi, usedFactRefs } from "./emailScoring.js";
 import { buildFingerprint, checkSimilarity, normalizeForComparison } from "./emailSimilarity.js";
 
 export const GENERATION_VERSION = "nova-sales-email/2.2";
@@ -143,10 +143,10 @@ function parseModelDraft(raw) {
     } catch {
         return null;
     }
-    const subject = String(parsed.subject || "").replace(/\s+/g, " ").trim();
+    const subject = String(parsed.recommended_subject || parsed.subject || "").replace(/\s+/g, " ").trim();
     let paragraphs = Array.isArray(parsed.paragraphs)
         ? parsed.paragraphs.map((item) => String(item || "").trim()).filter(Boolean)
-        : String(parsed.body || parsed.text || "").split(/\n{2,}/).map((item) => item.trim()).filter(Boolean);
+        : String(parsed.email_body || parsed.body || parsed.text || "").split(/\n{2,}/).map((item) => item.trim()).filter(Boolean);
     let cta = String(parsed.cta || "").trim();
     paragraphs = paragraphs
         .filter((item) => !/^(hi|hello|dear)\b[^\n]{0,40},?$/i.test(item))
@@ -156,14 +156,21 @@ function parseModelDraft(raw) {
     if (cta && paragraphs.length && paragraphs[paragraphs.length - 1] === cta) paragraphs.pop();
     if (!subject || !paragraphs.length) return null;
     const maxParagraphs = 8;
+    const personalizationPoints = Array.isArray(parsed.personalization_points) ? parsed.personalization_points.map(String).filter(Boolean) : [];
+    const fallbackReason = personalizationPoints.length ? personalizationPoints.join("; ") : null;
     return {
         subject,
+        subjectOptions: Array.isArray(parsed.subject_options) ? parsed.subject_options.map(String).slice(0, 3) : [],
         paragraphs: paragraphs.slice(0, maxParagraphs),
         cta,
         factRefs: Array.isArray(parsed.factRefs) ? parsed.factRefs.map(String).slice(0, 8) : [],
-        capabilitiesUsed: Array.isArray(parsed.capabilitiesUsed) ? parsed.capabilitiesUsed.map(String).slice(0, 6) : [],
-        detectedIndustry: parsed.detectedIndustry ? String(parsed.detectedIndustry).slice(0, 80) : null,
-        personalizationReason: parsed.personalizationReason ? String(parsed.personalizationReason).slice(0, 400) : null,
+        capabilitiesUsed: Array.isArray(parsed.capabilitiesUsed)
+            ? parsed.capabilitiesUsed.map(String).slice(0, 6)
+            : Array.isArray(parsed.features_highlighted)
+                ? parsed.features_highlighted.map(String).slice(0, 6)
+                : [],
+        detectedIndustry: (parsed.detectedIndustry || parsed.industry_detected) ? String(parsed.detectedIndustry || parsed.industry_detected).slice(0, 80) : null,
+        personalizationReason: (parsed.personalizationReason || fallbackReason) ? String(parsed.personalizationReason || fallbackReason).slice(0, 400) : null,
         needsHumanInput: [],
     };
 }
@@ -216,11 +223,13 @@ async function evaluateCandidate(draft, context, strategy, generator, options = 
         capabilitiesUsed: draft.capabilitiesUsed,
         stage: strategy.stage,
     });
-    const quality = await scoreEmailWithOpenAi(
-        { ...draft, greeting, subject: cleaned.subject, text: cleaned.text },
-        { ...context, strategy, emailStyle: style },
-        { client: options.client || null }
-    );
+    const quality = options.skipModelScoring
+        ? scoreEmail({ ...draft, greeting, subject: cleaned.subject, text: cleaned.text }, { ...context, strategy, emailStyle: style })
+        : await scoreEmailWithOpenAi(
+            { ...draft, greeting, subject: cleaned.subject, text: cleaned.text },
+            { ...context, strategy, emailStyle: style },
+            { client: options.client || null }
+        );
     const retryIssues = [
         ...quality.conversationIssues.filter((issue) => CONVERSATION_BLOCKERS.has(issue)),
         ...similarity.issues.filter((issue) => SIMILARITY_RETRY_ISSUES.has(issue)),
@@ -251,8 +260,8 @@ function feedbackFor(candidate) {
 }
 
 function statusFor(candidate, context) {
-    if (!candidate.quality.hardGate.passed) return GENERATION_STATUS.FAILED_VALIDATION;
-    if (!candidate.acceptable || candidate.similarity.blocking) return GENERATION_STATUS.NEEDS_REVIEW;
+    if (!candidate.quality.hardGate.passed || candidate.quality.score < MIN_ACCEPTABLE_SCORE) return GENERATION_STATUS.FAILED_VALIDATION;
+    if (!candidate.acceptable || candidate.similarity.blocking || candidate.quality.score < MIN_AUTO_SEND_SCORE) return GENERATION_STATUS.NEEDS_REVIEW;
     const firstTouch = [CONVERSATION_STAGES.FIRST_OUTREACH, CONVERSATION_STAGES.FOLLOW_UP_NO_REPLY].includes(candidate.strategy.stage);
     if (firstTouch && context.research.strength === RESEARCH_STRENGTH.NONE) return GENERATION_STATUS.NEEDS_REVIEW;
     return GENERATION_STATUS.READY;
@@ -464,7 +473,10 @@ export async function rescoreEditedEmail(lead, { subject, text }, options = {}) 
     const strategy = buildPersonalizationStrategy({ ...context, attempt: 0 });
     const draft = draftFromText(subject, text);
     draft.factRefs = (meta.outreach_email?.research_fact_references || []).map((item) => item?.id).filter(Boolean);
-    const candidate = await evaluateCandidate(draft, context, strategy, "human_edit", { client: getOpenAiClient() });
+    const candidate = await evaluateCandidate(draft, context, strategy, "human_edit", {
+        client: options.skipModelScoring ? null : getOpenAiClient(),
+        skipModelScoring: Boolean(options.skipModelScoring),
+    });
     const result = formatEngineResult(candidate, context);
     if (result.generation_status === GENERATION_STATUS.NEEDS_REVIEW || result.generation_status === GENERATION_STATUS.READY) {
         result.generation_status = GENERATION_STATUS.NEEDS_REVIEW;

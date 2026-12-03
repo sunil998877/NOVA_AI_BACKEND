@@ -11,6 +11,8 @@ import { checkRecipientCompliance } from "../../services/email/complianceCheck.s
 import { executeCampaignDryRun } from "../../services/email/dryRun.service.js";
 import { isTimeInSendingWindow, calculateNextWindowOpening } from "../../services/email/pacingWindow.service.js";
 import { unifiedDeliveryService } from "../../services/email/unifiedDelivery.service.js";
+import { emailAccountService } from "../../services/email/emailAccount.service.js";
+import { emailAccountResolverService } from "../../services/email/emailAccountResolver.service.js";
 import { toMysqlDateTime } from "../../utils/datetime.js";
 
 export const sendCampaign = asyncHandler(async (req, res) => {
@@ -51,7 +53,22 @@ export const sendCampaign = asyncHandler(async (req, res) => {
     }
 
     const campaignUpdates = {};
-    if (req.body?.senderAccountId) campaignUpdates.sender_account_id = Number(req.body.senderAccountId);
+    const requestedSenderId = req.body?.senderAccountId ?? campaign.sender_account_id ?? (await emailAccountService.getSelectedSenderId(orgId, req.user.id).catch(() => null));
+    let resolvedSenderAccount = null;
+    if (requestedSenderId) {
+        const senderRes = await emailAccountResolverService.resolveSenderAccount({
+            orgId,
+            userId: req.user.id,
+            explicitSenderAccountId: Number(requestedSenderId),
+        });
+        if (!senderRes.ok) {
+            return res.status(400).json({ error: senderRes.error, code: senderRes.code });
+        }
+        resolvedSenderAccount = senderRes.account;
+        campaignUpdates.sender_account_id = resolvedSenderAccount.id;
+        campaignUpdates.sender_name = resolvedSenderAccount.name || campaign.sender_name;
+        campaignUpdates.sender_email = resolvedSenderAccount.email || campaign.sender_email;
+    }
     if (req.body?.minDelaySeconds !== undefined) campaignUpdates.min_delay_seconds = Number(req.body.minDelaySeconds);
     if (req.body?.maxDelaySeconds !== undefined) campaignUpdates.max_delay_seconds = Number(req.body.maxDelaySeconds);
     if (req.body?.maxConcurrency !== undefined) campaignUpdates.max_concurrency = Number(req.body.maxConcurrency);
@@ -150,8 +167,8 @@ export const sendCampaign = asyncHandler(async (req, res) => {
             campaign: {
                 id: campaign.id,
                 title: campaign.title,
-                sender_name: campaign.sender_name || "NOVA AI",
-                sender_email: campaign.sender_email || "nova@yourdomain.com",
+                sender_name: mergedCampaign.sender_name || "NOVA AI",
+                sender_email: mergedCampaign.sender_email || "nova@yourdomain.com",
             },
             mailId: mail.id,
             apiBaseUrl,

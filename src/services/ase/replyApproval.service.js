@@ -22,6 +22,8 @@ import {
 } from "./replyDrafter.service.js";
 import { getActivePlaybook } from "./salesPlaybook.service.js";
 import { transitionLeadState } from "./leadStateMachine.js";
+import { getOperatingMode } from "./operatingMode.service.js";
+import { OPERATING_MODES } from "./operatingMode.constants.js";
 
 const REVIEWABLE = [S.PENDING_APPROVAL, S.NEEDS_HUMAN_REVIEW];
 const SENSITIVE_FLAGS = new Set([REVIEW_FLAGS.COMPLAINT, REVIEW_FLAGS.LEGAL]);
@@ -221,7 +223,15 @@ export async function ingestReply(lead, payload = {}, { enrollment = null, match
     if (duplicate) return { inbound, draft: await EmailReplyDraft.findByInbound(orgId, inbound.id), classification, duplicate };
     const meeting = await applyReplyHandoff(lead, orgId, inbound, classification);
     const drafted = await createReplyDraft({ lead, orgId, inbound, classification });
-    return { inbound, draft: drafted.draft, classification, duplicate, meeting };
+    const autoSent = await autoSendReplyIfAutomated({
+        lead,
+        orgId,
+        inbound,
+        draft: drafted.draft,
+        classification,
+        autoSend: payload.autoSend,
+    });
+    return { inbound, draft: autoSent?.draft || drafted.draft, classification, duplicate, meeting, autoSent: Boolean(autoSent?.sent) };
 }
 
 const INTEREST_INTENTS = new Set([REPLY_INTENTS.INTERESTED, REPLY_INTENTS.PRICING_QUERY, REPLY_INTENTS.PRODUCT_QUESTION]);
@@ -375,6 +385,85 @@ export async function rejectReplyDraft(orgId, draftId, user, { reason = "" } = {
     return updated;
 }
 
+async function deliverClaimedReplyDraft({ orgId, draft, claimed, inbound, lead, user = null, deliver = unifiedDeliveryService.deliverSingle.bind(unifiedDeliveryService) }) {
+    const headers = {};
+    if (inbound?.message_id && !String(inbound.message_id).startsWith("derived_")) {
+        headers["In-Reply-To"] = inbound.message_id;
+        headers.References = [...(inbound.references_json || []), inbound.message_id].join(" ");
+    }
+    let delivery;
+    try {
+        delivery = await deliver({
+            orgId,
+            userId: user?.id || lead.assigned_rep_id || lead.user_id || null,
+            to: lead.email,
+            subject: claimed.subject,
+            text: claimed.body_text,
+            html: claimed.body_html || textToHtml(claimed.body_text),
+            headers,
+            leadId: lead.id,
+            idempotencyKey: `reply_draft_${orgId}_${draft.id}`,
+        });
+    } catch (error) {
+        delivery = { status: "UNKNOWN", error: error.message };
+    }
+
+    let next;
+    if (delivery?.status === "SUCCEEDED") {
+        next = await EmailReplyDraft.transition(orgId, draft.id, [S.SENDING], S.SENT, {
+            sent_message_id: delivery.messageId || null,
+            sent_at: new Date(),
+            send_error: null,
+        });
+        await InboundEmail.updateStatus(orgId, draft.inbound_email_id, "REPLIED").catch(() => {});
+        await audit(orgId, next, user, "AI_RESPONSE_SENT", S.SENT, { messageId: delivery.messageId || null, subject: next.subject, bodyText: next.body_text, approvedBy: next.reviewed_by || null });
+        await Lead.updateById(lead.id, { last_contacted_at: new Date() }, orgId).catch(() => {});
+    } else {
+        const ambiguous = delivery?.status === "UNKNOWN" || delivery?.ambiguous;
+        const status = ambiguous ? S.SEND_UNKNOWN : S.SEND_FAILED;
+        const error = String(delivery?.error || delivery?.skipReason || delivery?.status || "Delivery failed").slice(0, 1000);
+        next = await EmailReplyDraft.transition(orgId, draft.id, [S.SENDING], status, { send_error: error });
+        await audit(orgId, next, user, "AI_RESPONSE_FAILED", status, { error });
+    }
+    return { draft: next, delivery: { status: delivery?.status, messageId: delivery?.messageId || null } };
+}
+
+export async function autoSendReplyIfAutomated({
+    lead,
+    orgId,
+    inbound,
+    draft,
+    classification,
+    autoSend = undefined,
+    resolveMode = (id) => getOperatingMode(id),
+    deliver = unifiedDeliveryService.deliverSingle.bind(unifiedDeliveryService),
+} = {}) {
+    if (!draft || draft.status !== S.PENDING_APPROVAL) return { sent: false, draft };
+    if (autoSend === false || (isTestRun() && autoSend !== true)) return { sent: false, draft };
+    if (classification?.intent === REPLY_INTENTS.OPT_OUT) return { sent: false, draft };
+    if (Array.isArray(draft.guard_issues) && draft.guard_issues.length > 0) return { sent: false, draft };
+
+    const mode = await resolveMode(orgId).catch(() => null);
+    if (mode !== OPERATING_MODES.FULLY_AUTOMATED) return { sent: false, draft };
+
+    const contactable = await assertLeadContactable(orgId, draft).catch(() => null);
+    if (!contactable) return { sent: false, draft };
+
+    const approved = await EmailReplyDraft.transition(orgId, draft.id, [S.PENDING_APPROVAL], S.APPROVED, {
+        reviewed_at: new Date(),
+    });
+    if (!approved) return { sent: false, draft };
+    await audit(orgId, approved, null, "REPLY_DRAFT_AUTO_APPROVED", S.APPROVED, { mode, intent: classification?.intent || null });
+
+    const claimed = await EmailReplyDraft.transition(orgId, draft.id, [S.APPROVED], S.SENDING, {
+        send_attempts: Number(approved.send_attempts || 0) + 1,
+    });
+    if (!claimed) return { sent: false, draft: approved };
+
+    const res = await deliverClaimedReplyDraft({ orgId, draft: approved, claimed, inbound, lead: contactable, user: null, deliver });
+    return { sent: res.delivery?.status === "SUCCEEDED", ...res };
+}
+
 export async function sendReplyDraft(orgId, draftId, user, { confirmResend = false, deliver = unifiedDeliveryService.deliverSingle.bind(unifiedDeliveryService) } = {}) {
     const draft = await loadDraft(orgId, draftId);
     assertHumanReviewer(user, draft);
@@ -396,43 +485,5 @@ export async function sendReplyDraft(orgId, draftId, user, { confirmResend = fal
         throw httpError(409, `Draft cannot be sent while ${current.status}`, "INVALID_STATE");
     }
 
-    const headers = {};
-    if (inbound?.message_id && !String(inbound.message_id).startsWith("derived_")) {
-        headers["In-Reply-To"] = inbound.message_id;
-        headers.References = [...(inbound.references_json || []), inbound.message_id].join(" ");
-    }
-    let delivery;
-    try {
-        delivery = await deliver({
-            orgId,
-            to: lead.email,
-            subject: claimed.subject,
-            text: claimed.body_text,
-            html: claimed.body_html || textToHtml(claimed.body_text),
-            headers,
-            leadId: lead.id,
-            idempotencyKey: `reply_draft_${orgId}_${draftId}`,
-        });
-    } catch (error) {
-        delivery = { status: "UNKNOWN", error: error.message };
-    }
-
-    let next;
-    if (delivery?.status === "SUCCEEDED") {
-        next = await EmailReplyDraft.transition(orgId, draftId, [S.SENDING], S.SENT, {
-            sent_message_id: delivery.messageId || null,
-            sent_at: new Date(),
-            send_error: null,
-        });
-        await InboundEmail.updateStatus(orgId, draft.inbound_email_id, "REPLIED").catch(() => {});
-        await audit(orgId, next, user, "AI_RESPONSE_SENT", S.SENT, { messageId: delivery.messageId || null, subject: next.subject, bodyText: next.body_text, approvedBy: next.reviewed_by });
-        await Lead.updateById(lead.id, { last_contacted_at: new Date() }, orgId).catch(() => {});
-    } else {
-        const ambiguous = delivery?.status === "UNKNOWN" || delivery?.ambiguous;
-        const status = ambiguous ? S.SEND_UNKNOWN : S.SEND_FAILED;
-        const error = String(delivery?.error || delivery?.skipReason || delivery?.status || "Delivery failed").slice(0, 1000);
-        next = await EmailReplyDraft.transition(orgId, draftId, [S.SENDING], status, { send_error: error });
-        await audit(orgId, next, user, "AI_RESPONSE_FAILED", status, { error });
-    }
-    return { draft: next, delivery: { status: delivery?.status, messageId: delivery?.messageId || null } };
+    return deliverClaimedReplyDraft({ orgId, draft, claimed, inbound, lead, user, deliver });
 }

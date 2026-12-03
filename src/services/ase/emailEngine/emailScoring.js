@@ -25,8 +25,17 @@ export const CONVERSATION_BLOCKERS = new Set([
     "CALLBACK_NOT_ACKNOWLEDGED",
 ]);
 
-export const QUALITY_BANDS = Object.freeze({ HIGH: "HIGH", ACCEPTABLE: "ACCEPTABLE", LOW: "LOW" });
-export const MIN_ACCEPTABLE_SCORE = 70;
+export const QUALITY_BANDS = Object.freeze({
+    EXCELLENT: "EXCELLENT",
+    GOOD: "GOOD",
+    NEEDS_IMPROVEMENT: "NEEDS_IMPROVEMENT",
+    POOR: "POOR",
+    HIGH: "HIGH",
+    ACCEPTABLE: "ACCEPTABLE",
+    LOW: "LOW",
+});
+export const MIN_ACCEPTABLE_SCORE = 60;
+export const MIN_AUTO_SEND_SCORE = 65;
 
 const HARD_GATE_ISSUES = new Set([
     "MISSING_FIELDS",
@@ -313,9 +322,17 @@ function scoreCta(draft, body, warnings) {
 }
 
 export function bandFor(score) {
-    if (score >= 85) return QUALITY_BANDS.HIGH;
-    if (score >= MIN_ACCEPTABLE_SCORE) return QUALITY_BANDS.ACCEPTABLE;
-    return QUALITY_BANDS.LOW;
+    if (score >= 90) return QUALITY_BANDS.EXCELLENT;
+    if (score >= MIN_AUTO_SEND_SCORE) return QUALITY_BANDS.GOOD;
+    if (score >= MIN_ACCEPTABLE_SCORE) return QUALITY_BANDS.NEEDS_IMPROVEMENT;
+    return QUALITY_BANDS.POOR;
+}
+
+export function scoreDecisionFor(score) {
+    if (score >= 90) return { band: QUALITY_BANDS.EXCELLENT, label: "Excellent", action: "AUTO_SEND" };
+    if (score >= MIN_AUTO_SEND_SCORE) return { band: QUALITY_BANDS.GOOD, label: "Good", action: "AUTO_SEND" };
+    if (score >= MIN_ACCEPTABLE_SCORE) return { band: QUALITY_BANDS.NEEDS_IMPROVEMENT, label: "Needs Improvement", action: "MANUAL_REVIEW" };
+    return { band: QUALITY_BANDS.POOR, label: "Poor", action: "BLOCK_SENDING" };
 }
 
 export function scoreEmail(draft, context) {

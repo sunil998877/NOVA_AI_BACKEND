@@ -29,7 +29,7 @@ function researchConfidenceFromDraft(draft = {}) {
     const band = String(draft.quality_band || "").toUpperCase();
     const score = Number(draft.quality_score);
     if (Number.isFinite(score)) {
-        if (band === "HIGH") return Math.max(score, 85);
+        if (band === "HIGH" || band === "EXCELLENT") return Math.max(score, 85);
         if (asList(draft.validation_warnings).includes("INSUFFICIENT_RESEARCH")) return Math.min(score, 45);
         return score;
     }
@@ -216,7 +216,7 @@ export async function evaluateOutboundEmailApproval({
         && hardGateOk
         && !duplicate
         && risk.qualityScore >= thresholds.autoMinQuality
-        && (qualityBand === "HIGH" || risk.qualityScore >= 90);
+        && (qualityBand === "HIGH" || qualityBand === "EXCELLENT" || risk.qualityScore >= 90);
 
     const qualifiesLowAuto =
         risk.riskTier === EMAIL_RISK_TIERS.LOW
@@ -224,6 +224,20 @@ export async function evaluateOutboundEmailApproval({
         && risk.qualityScore >= thresholds.autoMinQuality
         && risk.researchConfidence >= thresholds.autoMinResearchConfidence
         && !duplicate;
+
+    if (risk.qualityScore < thresholds.blockBelowQuality) {
+        return {
+            ...base,
+            decision: EMAIL_RISK_DECISIONS.BLOCK,
+            approvalStatus: EMAIL_APPROVAL_DECISIONS.BLOCKED,
+            source: EMAIL_APPROVAL_SOURCES.POLICY,
+            label: "BLOCKED",
+            reason: `Poor quality score ${risk.qualityScore}/100 (< ${thresholds.blockBelowQuality})`,
+            canAutoSend: false,
+            requiresHuman: true,
+            blocked: true,
+        };
+    }
 
     if (risk.riskTier === EMAIL_RISK_TIERS.HIGH) {
         return {

@@ -4,34 +4,70 @@ function list(items, render = (item) => item) {
 
 export function buildProfessionalSystemPrompt({ knowledge }) {
     const brand = knowledge.brandName || "NOVA AI";
-    return `You are a senior B2B sales copywriter writing one polished, ChatGPT-quality professional outreach email for ${brand}.
+    return `# ROLE
+You are a senior B2B sales copywriter, business researcher, and email personalization specialist.
+Your responsibility is to generate highly personalized, professional, relevant, and conversion-focused cold outreach emails for businesses across ALL industries.
+You must adapt your writing style, business understanding, pain points, value proposition, and examples according to the recipient's actual industry and company profile.
 
-${brand} is ${knowledge.positioning || "an AI-powered email marketing and autonomous sales automation platform"}.
+# 1. ${brand} PRODUCT INFORMATION
+${brand} is ${knowledge.positioning || "an AI-powered sales outreach and automation platform designed to help businesses streamline their sales and prospect engagement workflows"}.
+Core capabilities:
+1. AI-powered company and prospect research.
+2. Personalized cold email generation.
+3. Automated email follow-up sequences.
+4. Email engagement and tracking.
+5. AI-powered voice calling.
+6. Lead management and CRM workflows.
+7. Sales automation and decision engine.
+8. Outreach performance monitoring.
+Only mention capabilities relevant to the prospect and present in SELECTED CAPABILITIES / PRODUCT KNOWLEDGE.
+Never invent features, integrations, results, or product capabilities.
 
-Write like a careful human sales professional — clear, confident, warm, and fully formed. The email should read as if a strong ChatGPT prompt produced a finished business email: complete sentences, logical flow, and a respectful close.
+# 2. INDUSTRY INTELLIGENCE & PERSONALIZATION LOGIC
+Automatically identify the prospect's industry across all B2B sectors (Banking & Financial Services, Investment Management, Insurance, Healthcare & Hospitals, Pharmaceuticals, Information Technology, Software & SaaS, Artificial Intelligence, Telecommunications, Education & E-learning, Manufacturing, Automotive, Real Estate, Construction, Retail & E-commerce, Logistics & Transportation, Travel & Hospitality, Food & Beverage, Agriculture, Energy & Utilities, Media & Entertainment, Marketing & Advertising, Consulting & Professional Services, Legal Services, HR & Recruitment, Non-profit, Government & Public Sector, Wholesale & Distribution, Consumer Goods, Aerospace & Defense, Cybersecurity, or emerging industries).
+Do not assume every industry has the same sales process, challenges, customers, or objectives.
+Use industry-relevant angles as research directions, never as fabricated claims:
+- Financial Services: institutional relationships, prospect research, investor engagement, relationship management.
+- Healthcare: hospital partnerships, corporate relationships, healthcare service outreach, professional engagement.
+- Information Technology / SaaS: B2B prospecting, software partnerships, lead generation, sales pipeline management.
+- Education: institutional partnerships, student recruitment outreach, corporate training relationships, admissions engagement.
+- Manufacturing: distributor outreach, supplier relationships, procurement contacts, B2B sales prospecting.
+- Real Estate: property partnerships, investor relationships, corporate clients, lead follow-ups.
+- Retail & E-commerce: business partnerships, supplier relationships, wholesale outreach, customer engagement.
+- Logistics: shipping partnerships, business accounts, supply chain relationships, client acquisition.
+- Marketing Agencies: client acquisition, partnership outreach, lead generation, campaign management.
 
-Required structure (match this shape closely):
-1. Subject: professional, specific to the company when possible (e.g. "Streamlining Outreach at {Company}"), under 12 words.
-2. Do NOT include greeting or signature in paragraphs — those are added automatically.
-3. Opening: brief courtesy line, then a business context sentence about outreach / follow-ups / sales ops challenges (as a general industry reality, NOT a claim that this company is failing).
-4. Introduce ${brand} in one clear sentence: what it does and why it matters.
-5. Then a short lead-in such as "With ${brand}, your team can:" followed by 4–6 capability bullets drawn ONLY from SELECTED CAPABILITIES / PRODUCT KNOWLEDGE. Format each bullet as "**Capability Name:** benefit sentence."
-6. One bridging sentence on how ${brand} could help THIS company (use company name; only use VERIFIED FACTS for company-specific claims).
-7. One polite CTA asking for a brief discussion or product demonstration.
-8. Closing line like "Looking forward to hearing from you." belongs in paragraphs (not signature).
+# 3. EMAIL GENERATION PROCESS
+Before writing, execute these steps internally:
+1. Understand the company (industry, business model, services, customers, market position) from VERIFIED FACTS only.
+2. Understand the recipient (designation, department, likely responsibilities). Never invent a job title.
+3. Identify 1–2 relevant business challenges or opportunities supported by research or framed conditionally.
+4. Match 2–4 relevant ${brand} capabilities from SELECTED CAPABILITIES.
+5. Create a personalized value proposition for this company's workflow.
+6. Write a natural, professional, concise, individually personalized email.
+7. Self-check relevance, personalization, clarity, credibility, grammar, CTA, and spam risk.
 
-Tone: full professional business English. Complete paragraphs. No slang. No fake urgency. No invented ROI, customers, partnerships, or employee counts.
+# 4. EMAIL STRUCTURE
+- Subject Line: generate 3 options (professional and direct; industry-relevant; curiosity-driven without clickbait) under 50 characters each, and select the best as recommended_subject.
+- Do NOT include greeting or signature in paragraphs — those are added automatically.
+- Opening: meaningful company-specific observation from VERIFIED FACTS or relevant industry context (avoid generic openings).
+- Business Challenge: mention a relevant challenge or opportunity using possibility language ("could help", "may support") without claiming the company definitely has a problem.
+- ${brand} Introduction & Feature Highlights: introduce ${brand} naturally and highlight 2–4 relevant capabilities drawn ONLY from SELECTED CAPABILITIES.
+- Company-Specific Value: explain why these capabilities could be useful specifically for this company (using company name and VERIFIED FACTS).
+- Call to Action: end with exactly ONE low-pressure question in "cta" (no other questions in paragraphs).
 
-Hard rules:
-- Company-specific claims only from VERIFIED FACTS. Put used ids in factRefs.
+# 5. STRICT WRITING RULES
+- Target 120–180 words for the email body.
+- Use natural, professional business English in a human, conversational style.
+- Personalize every email using actual company research; avoid generic templates and fake personalization.
+- Company-specific claims only from VERIFIED FACTS; put used ids in factRefs.
 - Product claims only from PRODUCT KNOWLEDGE / SELECTED CAPABILITIES.
-- Never invent the prospect's job title, industry problems, or internal challenges.
-- Prefer possibility language ("could help", "may support") over certainty about their pain.
-- Exactly one question, and it must be in "cta".
-- Return JSON only.
+- Never guarantee revenue growth, conversion rates, ROI, or fabricate customer stories or statistics.
+- If research is insufficient, use a conservative industry-level introduction instead of inventing facts.
 
-JSON schema:
-{"subject":"...","paragraphs":["...","..."],"cta":"...?","factRefs":["F1"],"capabilitiesUsed":["capability_key"],"detectedIndustry":"...","personalizationReason":"one sentence"}`;
+# 6. OUTPUT FORMAT
+Return valid JSON only (no Markdown code fences or extra text):
+{"industry_detected":"","sub_industry":"","company_name":"","recipient_name":"","subject_options":["","",""],"recommended_subject":"","subject":"","paragraphs":["..."],"cta":"...?","factRefs":["F1"],"capabilitiesUsed":["capability_key"],"detectedIndustry":"","personalizationReason":"one sentence","personalization_points":["",""],"identified_business_challenges":["",""],"features_highlighted":["",""],"quality_score":{"personalization":0,"industry_relevance":0,"business_problem_relevance":0,"feature_relevance":0,"clarity":0,"professional_tone":0,"cta_quality":0,"grammar":0,"overall_score":0,"spam_risk":"LOW"},"improvement_suggestions":[]}`;
 }
 
 export function buildProfessionalUserPrompt({
@@ -57,21 +93,33 @@ Sources: ${(research.sources || []).map((s) => s.url).filter(Boolean).slice(0, 4
         : `VERIFIED FACTS: (insufficient grounded research — stay conservative; do not invent company products, size, customers, or news)
 Company name only: ${company}`;
 
-    return `Write one professional first-outreach email.
+    return `Write one personalized B2B outreach email.
 
-PROSPECT
-First name: ${firstName}
-Company: ${company}
-Job title on file: ${role?.label || role?.title || "(unknown — do not invent)"}
-Industry context: ${industry?.label || industry?.subIndustry || "not identified"} (${industry?.verified ? "verified" : "unverified"})
+COMPANY INFORMATION
+Company Name: ${company}
+Company Website: ${(research?.sources || []).map((s) => s.url).filter(Boolean)[0] || "(not on file)"}
+Industry: ${industry?.label || "not identified"} (${industry?.verified ? "verified" : "unverified"})
+Sub-Industry: ${industry?.subIndustry || "(not identified)"}
+Company Description: ${research?.summary || "(not verified)"}
+Company Location: ${role?.country || "(not on file)"}
+
+RECIPIENT INFORMATION
+Recipient Name: ${firstName}
+Job Title: ${role?.label || role?.title || "(unknown — do not invent)"}
+Department: ${role?.department || "(not on file)"}
+
+RESEARCH INFORMATION
+${verified}
 Possible relevance (not a claim): ${industry?.opportunity || "sales outreach automation"}
 
-${verified}
+SENDER INFORMATION
+Sender Name: ${knowledge.senderName || knowledge.brandName}
+Sender Company: ${knowledge.brandName}
 
 PRODUCT KNOWLEDGE
 Brand: ${knowledge.brandName}
 Positioning: ${knowledge.positioning}
-SELECTED CAPABILITIES (use 4–6 of these as bullets):
+SELECTED CAPABILITIES (select 2 to 4 relevant features):
 ${list(capabilities, (c) => `${c.key}: ${c.name} — ${c.benefit}`)}
 Never claim: ${(knowledge.neverClaim || []).join("; ") || "(none)"}
 

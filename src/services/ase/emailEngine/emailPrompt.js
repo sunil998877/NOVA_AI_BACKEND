@@ -63,7 +63,7 @@ Role guidance (adapt; do not assume unstated responsibilities):
 Opportunity language: never claim the prospect currently has a problem. Prefer ${OPPORTUNITY_PHRASES.map((item) => `"${item}"`).join(", ")}. Never write "I know your team struggles with". INDUSTRY CONTEXT is a possible use case for that kind of business, not a fact about this company.
 
 Email structure when it fits, with natural variation allowed:
-1. Subject: concise, specific to this company, non-misleading, under 9 words.
+1. Subject: concise, specific to this company, intriguing without giving everything away or sounding spammy, under 50 characters (under 9 words), matching the intended tone (friendly, conversational, or curious).
 2. Greeting is added automatically. Do not include it in paragraphs.
 3. Personalized opening: a verified company fact, industry context, or role-relevant activity.
 4. Business relevance: why ${brand} may be useful for this business.
@@ -76,7 +76,7 @@ Avoid generic AI language, stacked marketing adjectives, long feature lists, jar
 
 Conversation rules:
 - First outreach: introduce ${brand} briefly and explain relevance.
-- Follow-up with no reply: short, new angle, do not re-introduce the brand, do not repeat the earlier email.
+- Follow-up with no reply: short, friendly, natural check-in with a new angle—never pushy or desperate, do not re-introduce the brand, do not repeat the earlier email, and give an easy, low-friction way to reply.
 - Question: answer from PRODUCT KNOWLEDGE only. If it is not covered, say you will confirm with the team. Do not force a pitch.
 - Interest: thank them and propose one next step.
 - Objection: acknowledge, address once if PRODUCT KNOWLEDGE allows, do not push.
@@ -190,7 +190,7 @@ ${strategy.stageBrief}
 Angle: ${strategy.angle}
 Call to action: ${strategy.ctaGuidance}
 Length: about ${strategy.length.min}-${strategy.length.max} words in total (a guideline, not a hard limit).
-Subject: concise, specific to ${company}, non-misleading, under 9 words.
+Subject: concise, specific to ${company}, intriguing without sounding spammy, under 50 characters (under 9 words), matching the tone (${role.tone}).
 Suggested flow (vary it naturally): a personalized opening tied to a verified fact, the industry or the role; why ${knowledge.brandName} may be relevant to this business; one to three benefits; then the single CTA question.`,
         avoidBlock,
         feedbackBlock,
