@@ -189,7 +189,7 @@ export function buildOAuthAuthorizationUrl(provider, { state, loginHint = "" } =
         response_type: "code",
         redirect_uri: cfg.redirectUri,
         response_mode: "query",
-        scope: "offline_access https://outlook.office.com/SMTP.Send https://outlook.office.com/User.Read",
+        scope: "openid profile email offline_access https://outlook.office.com/SMTP.Send https://outlook.office.com/User.Read",
         state,
     });
     if (loginHint) params.set("login_hint", loginHint);
@@ -238,10 +238,21 @@ export async function exchangeOAuthCode(provider, code, { redirectUriOverride = 
         headers: { Authorization: `Bearer ${data.access_token}` },
     }, 8000);
     const profile = meRes.ok ? await meRes.json() : {};
-    const email = String(profile.mail || profile.userPrincipalName || "").toLowerCase().trim();
+    let idClaims = {};
+    if (data.id_token && String(data.id_token).includes(".")) {
+        try {
+            const payloadB64 = String(data.id_token).split(".")[1];
+            idClaims = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8"));
+        } catch {
+            idClaims = {};
+        }
+    }
+    const email = String(
+        profile.mail || profile.userPrincipalName || idClaims.email || idClaims.preferred_username || ""
+    ).toLowerCase().trim();
     return {
         email,
-        name: String(profile.displayName || email).trim(),
+        name: String(profile.displayName || idClaims.name || email).trim(),
         accessToken: data.access_token || "",
         refreshToken: data.refresh_token || "",
         expiresAt: new Date(Date.now() + Number(data.expires_in || 3600) * 1000),

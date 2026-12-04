@@ -81,7 +81,7 @@ export async function createSmtpAccount(user, payload) {
     const preset = emailProviderService.getProviderPreset(provider);
     const host = String(payload.host || preset.smtp.host || "").trim();
     const port = Number(payload.port || preset.smtp.port || 587);
-    const secure = payload.secure !== undefined ? Boolean(payload.secure) : port === 465;
+    const secure = port === 465 ? true : (port === 587 ? false : (payload.secure !== undefined ? Boolean(payload.secure) : false));
     const email = String(payload.email || "").toLowerCase().trim();
     const username = String(payload.username || email).trim();
     const password = String(payload.password || "");
@@ -93,6 +93,48 @@ export async function createSmtpAccount(user, payload) {
     const today = new Date().toISOString().slice(0, 10);
     const currentHour = new Date().toISOString().slice(0, 13);
     const encryptedPass = encryptSecret(password);
+
+    const existingRows = await query(
+        `SELECT ${columns} FROM ${table} WHERE organization_id = ? AND scope = ? AND email = ? AND (? = 'organization' OR user_id = ?) LIMIT 1`,
+        [orgId, scope, email, scope, Number(user.id)]
+    );
+
+    if (existingRows.length) {
+        const existing = mapRow(existingRows[0]);
+        await execute(
+            `UPDATE ${table}
+             SET provider = ?, auth_type = 'smtp', name = ?, reply_to = ?,
+                 host = ?, port = ?, username = ?, password_encrypted = ?,
+                 imap_host = ?, imap_port = ?, imap_secure = ?, secure = ?, tls_ciphers = ?,
+                 daily_limit = ?, hourly_limit = ?,
+                 status = 'active', last_error = NULL, disconnected_at = NULL,
+                 metadata = COALESCE(?, metadata)
+             WHERE id = ?`,
+            [
+                provider,
+                String(payload.name || existing.name || email).trim(),
+                payload.replyTo ? String(payload.replyTo).toLowerCase().trim() : email,
+                host,
+                port,
+                username,
+                encryptedPass,
+                payload.imapHost || preset.imap.host || null,
+                payload.imapPort ? Number(payload.imapPort) : (preset.imap.port || null),
+                payload.imapSecure !== undefined ? (payload.imapSecure ? 1 : 0) : (preset.imap.secure ? 1 : 0),
+                secure ? 1 : 0,
+                payload.tlsCiphers || null,
+                Number(payload.dailyLimit) || preset.defaultDailyLimit,
+                Number(payload.hourlyLimit) || preset.defaultHourlyLimit,
+                payload.metadata ? JSON.stringify(payload.metadata) : null,
+                Number(existing.id),
+            ]
+        );
+        smtpConnectionService.evictTransporterCache(existing.id);
+        if (payload.isDefault) {
+            await setDefaultAccount(existing.id, user);
+        }
+        return getAuthorizedAccount(existing.id, user);
+    }
 
     const result = await execute(
         `INSERT INTO ${table} (

@@ -297,7 +297,7 @@ export function planFirstStep({ settings, now = new Date(), timezone = FALLBACK_
     return {
         stepKey,
         action,
-        purpose: action === CADENCE_ACTIONS.CALL ? STEP_PURPOSE.FIRST_CALL : STEP_PURPOSE.VALUE_EMAIL,
+        purpose: action === CADENCE_ACTIONS.CALL ? STEP_PURPOSE.FIRST_CALL : STEP_PURPOSE.FIRST_TOUCH_EMAIL,
         dueAt: immediate && insideNow ? new Date(now) : stepDue(now, action, settings, timezone),
         outsideWindow: !insideNow,
         decidedBy: immediate ? DECIDED_BY.USER : DECIDED_BY.POLICY,
@@ -531,6 +531,9 @@ export function precheckStep({ step, enrollment, lead, settings, now = new Date(
     if (action === CADENCE_ACTIONS.EMAIL) {
         if (flags.emailUndeliverable) return { proceed: false, verdict: "SKIP", reason: "Email address is undeliverable" };
         if (Number(enrollment.email_attempts || 0) >= settings.maxTotalEmails) return { proceed: false, verdict: "SKIP", reason: "Email limit reached" };
+        if (settings.emailWindow && !isInsideWindow(now, settings.emailWindow, timezone)) {
+            return { proceed: false, verdict: "RESCHEDULE", reason: "Outside email sending window", dueAt: alignToWindow(now, settings.emailWindow, timezone) };
+        }
     }
     return { proceed: true };
 }

@@ -4,7 +4,7 @@ import { bodyToHtml, formatFirstName, sanitizeOutreachEmail, stripSignoff } from
 import { validateEmailDraft } from "../emailQuality.service.js";
 import { getActivePlaybook, playbookFactsForAi } from "../salesPlaybook.service.js";
 import { isGroundedResearch, isUsableResearchProfile, researchCompany } from "../companyResearch.service.js";
-import { STEP_PURPOSE } from "./cadence.constants.js";
+import { ANSWERED_RESULTS, CALL_RESULT, STEP_PURPOSE, isFirstTouchEmailPurpose, isMissedCallPurpose } from "./cadence.constants.js";
 import { formatSignalsForPrompt } from "../../../modules/intelligence/services/signals.service.js";
 import {
     buildOfflineContext,
@@ -15,10 +15,29 @@ import { composeProfessionalFallbackEmail } from "../emailEngine/professionalEma
 import { NOVA_CAPABILITIES } from "../emailEngine/productKnowledge.js";
 
 const PURPOSE_BRIEF = {
-    [STEP_PURPOSE.MISSED_CALL_EMAIL]: "We called and could not reach the prospect. Say plainly that we tried to call and could not connect. Never imply any conversation happened. Give one short reason the call was relevant, then ask for a convenient time.",
+    [STEP_PURPOSE.FIRST_TOUCH_EMAIL]: "Write a personalized cold first-touch outreach email. Introduce the sender and NOVA AI naturally, explain why we are reaching out, highlight a relevant industry challenge using only verified facts (or conditional phrasing when research is unavailable), and explain how NOVA AI helps (AI-powered prospect research, personalized email campaigns, automated follow-ups, engagement tracking, AI voice calling). Include one clear, non-aggressive CTA. Never mention any missed call or prior conversation.",
+    [STEP_PURPOSE.MISSED_CALL_EMAIL]: "We called and could not reach the prospect. Politely mention the actual call outcome (tried calling and couldn't connect for NO_ANSWER, or tried calling and left a voicemail for VOICEMAIL). Never claim the prospect missed the call intentionally, and never imply any conversation happened. Briefly explain the original business reason for contacting them, introduce NOVA AI's relevant value proposition, and ask for a short 10–15 minute conversation at a convenient time.",
+    [STEP_PURPOSE.MISSED_CALL_FOLLOWUP]: "We called and could not reach the prospect. Politely mention the actual call outcome (tried calling and couldn't connect for NO_ANSWER, or tried calling and left a voicemail for VOICEMAIL). Never claim the prospect missed the call intentionally, and never imply any conversation happened. Briefly explain the original business reason for contacting them, introduce NOVA AI's relevant value proposition, and ask for a short 10–15 minute conversation at a convenient time.",
     [STEP_PURPOSE.VALUE_EMAIL]: "Share a polished professional product introduction with capability bullets (ChatGPT-quality), tailored lightly to the company. Do not invent company problems. Ask one clear CTA for a brief discussion or demo.",
     [STEP_PURPOSE.INSIGHT_EMAIL]: "Write a polished professional follow-up. Open with one observation grounded only in verified research (or stay conservative). Then restate how the product helps with 3–5 capability bullets. One polite CTA.",
 };
+
+export function isConnectedCallOutcome(callOutcome) {
+    const normalized = String(callOutcome || "").trim().toUpperCase().replace(/^OUTCOME_/, "");
+    if (!normalized) return false;
+    return normalized === "CONNECTED" || normalized === "ANSWERED" || ANSWERED_RESULTS.has(normalized);
+}
+
+function missedCallOpening(callOutcome) {
+    const normalized = String(callOutcome || CALL_RESULT.NO_ANSWER).trim().toUpperCase().replace(/^OUTCOME_/, "");
+    if (normalized === CALL_RESULT.VOICEMAIL) {
+        return "I tried reaching you by phone and left a quick voicemail, as I couldn't connect with you directly.";
+    }
+    if (normalized === CALL_RESULT.BUSY) {
+        return "I tried reaching you over a quick call, though the line was busy and I couldn't connect with you.";
+    }
+    return "I tried reaching you over a quick call but couldn't connect with you.";
+}
 
 function readMetadata(lead) {
     if (!lead?.metadata) return {};
@@ -65,15 +84,30 @@ function capabilityBullets(seller = {}, brandName = "NOVA AI") {
     });
 }
 
-export function buildCadenceTemplate({ purpose, firstName, company, senderName, brandName, research, grounded, seller = {} }) {
+export function buildCadenceTemplate({
+    purpose,
+    firstName,
+    company,
+    senderName,
+    brandName,
+    research,
+    grounded,
+    seller = {},
+    callOutcome = null,
+    campaignPurpose = null,
+    industry = null,
+}) {
+    if (isMissedCallPurpose(purpose) && isConnectedCallOutcome(callOutcome)) {
+        throw new Error(`Cannot generate a missed-call email for connected call outcome: ${callOutcome}`);
+    }
     const name = formatFirstName(firstName);
     const brand = brandName || senderName;
     const offer = seller.productName || seller.productDescription || "";
     const value = Array.isArray(seller.valuePropositions) ? seller.valuePropositions[0] : "";
     const pain = Array.isArray(seller.painPoints) ? seller.painPoints[0] : "";
-    const cta = seller.preferredCta || "Would you be available for a brief discussion or product demonstration?";
+    const cta = seller.preferredCta || "Would you be available for a quick 10–15 minute discussion?";
     const researchLine = grounded && research?.industry
-        ? `I understand ${company} works in ${research.industry}.`
+        ? `I understand ${company} operates in ${research.industry}.`
         : "";
     const signoff = `Best regards,\n${senderName}${brand && brand !== senderName ? `\n${brand}` : ""}`;
     const bullets = capabilityBullets(seller, brand);
@@ -81,18 +115,43 @@ export function buildCadenceTemplate({ purpose, firstName, company, senderName, 
     let subject;
     let body;
 
-    if (purpose === STEP_PURPOSE.MISSED_CALL_EMAIL) {
-        subject = `Tried to reach you at ${company}`;
-        const why = value
-            ? `I wanted to briefly share how ${brand} helps teams with ${lowerFirst(value)}.`
-            : `I wanted to briefly introduce ${brand}${offer ? ` and ${offer}` : ""}.`;
+    if (isMissedCallPurpose(purpose)) {
+        subject = company && company !== "your team"
+            ? `Following up on my call – ${company}`
+            : "Following up on my call";
+        const opening = missedCallOpening(callOutcome);
+        const reasonPart = campaignPurpose
+            ? `regarding ${lowerFirst(String(campaignPurpose).replace(/[.!?]$/, ""))}`
+            : (value
+                ? `regarding how ${brand} helps teams with ${lowerFirst(value.replace(/[.!?]$/, ""))}`
+                : `regarding how ${brand}${offer ? ` (${offer})` : ""} can help ${company} improve its sales outreach through AI-powered prospect research, personalized email campaigns, automated follow-ups, engagement tracking, and AI voice calling`);
         body = [
             `Hi ${name},`,
-            "I hope you're doing well.",
-            `I tried calling you today but could not reach you. ${researchLine} ${why}`.replace(/\s+/g, " ").trim(),
-            bullets.length ? `With ${brand}, your team can:\n\n${bullets.slice(0, 4).join("\n")}` : null,
-            `${cta} Feel free to reply with a time that suits you.`,
-            "Looking forward to hearing from you.",
+            opening,
+            `I wanted to follow up ${reasonPart}.${researchLine ? ` ${researchLine}` : ""}`.replace(/\s+/g, " ").trim(),
+            "I understand you may have been busy. I'd be happy to schedule a brief conversation at a time convenient for you.",
+            cta,
+            signoff,
+        ].filter(Boolean).join("\n\n");
+    } else if (isFirstTouchEmailPurpose(purpose)) {
+        subject = company && company !== "your team"
+            ? `Streamlining sales outreach at ${company}`
+            : `Quick introduction from ${brand}`;
+        const intro = campaignPurpose
+            ? `I'm reaching out from ${brand} regarding ${lowerFirst(String(campaignPurpose).replace(/[.!?]$/, ""))}.`
+            : `I'm reaching out from ${brand} to introduce how we help B2B teams run consistent, personalized outbound sales without adding manual workload.`;
+        const challenge = grounded && research?.industry
+            ? `Teams in ${research.industry} often look for ways to keep prospect research, personalized messaging, and timely follow-ups consistent as outreach scales.`
+            : (industry?.label && industry.verified
+                ? `Teams in ${industry.label} often focus on ${industry.opportunity || "keeping outreach relevant and well-timed"}.`
+                : (pain
+                    ? `Many teams we speak with mention ${lowerFirst(pain.replace(/[.!?]$/, ""))} as a key bottleneck.`
+                    : "Many growing teams find it challenging to balance prospect research, personalized outreach, and consistent multi-touch follow-ups."));
+        body = [
+            `Hi ${name},`,
+            `${intro} ${challenge}`.replace(/\s+/g, " ").trim(),
+            `${brand} brings AI-powered prospect research, personalized email campaigns, automated follow-ups, engagement tracking, and AI voice calling together in one workflow:\n\n${bullets.slice(0, 5).join("\n")}`,
+            "Would you be open to a brief 10–15 minute conversation to see if this could support your team's outreach?",
             signoff,
         ].filter(Boolean).join("\n\n");
     } else if (purpose === STEP_PURPOSE.INSIGHT_EMAIL) {
@@ -189,6 +248,8 @@ async function writeWithAi({
     previousBodies,
     engineContext,
     professional = true,
+    callOutcome = null,
+    campaignPurpose = null,
 }) {
     const brand = brandName || senderName;
     const facts = grounded
@@ -203,8 +264,17 @@ Sign-off is added automatically — do not include a signature block.
 Output JSON {subject, text}.`
         : `You write one short B2B sales email. Use only the facts supplied. Never invent metrics, customers, results, news or familiarity. Never claim or imply that a conversation, meeting or call took place. Do not reuse sentences from previous emails. Sign as ${senderName}. Output JSON {subject, text}.`;
 
+    const outcomeContext = isMissedCallPurpose(purpose)
+        ? `Previous call outcome: ${String(callOutcome || CALL_RESULT.NO_ANSWER).toUpperCase()} (${callOutcome === CALL_RESULT.VOICEMAIL ? "say we tried calling and left a voicemail" : "say we tried calling but couldn't connect; never claim they missed it intentionally"}).`
+        : (isFirstTouchEmailPurpose(purpose)
+            ? "This is the first touch (no call has happened yet). Never mention any call or missed call."
+            : "");
+    const campaignContext = campaignPurpose ? `Original campaign purpose: ${campaignPurpose}` : "";
+
     const user = professional
         ? `Purpose: ${PURPOSE_BRIEF[purpose] || PURPOSE_BRIEF[STEP_PURPOSE.VALUE_EMAIL]}
+${outcomeContext}
+${campaignContext}
 Recipient first name: ${firstName}
 Prospect company: ${company}
 Seller brand: ${brand}
@@ -220,6 +290,8 @@ Subject under 12 words, company-specific when possible (e.g. "Streamlining Outre
 Body: full professional email, roughly 140–280 words. Greeting like "Hi ${company} Team," is fine.
 Exactly one question at the end as the CTA.`
         : `Purpose: ${PURPOSE_BRIEF[purpose] || PURPOSE_BRIEF[STEP_PURPOSE.VALUE_EMAIL]}
+${outcomeContext}
+${campaignContext}
 Recipient first name: ${firstName}
 Prospect company: ${company}
 Seller brand: ${brand}
@@ -260,7 +332,19 @@ async function resolveResearch(lead) {
     }
 }
 
-export async function draftCadenceEmail(lead, { purpose, previousBodies = [], senderName: senderOverride = null } = {}) {
+export async function draftCadenceEmail(
+    lead,
+    {
+        purpose,
+        previousBodies = [],
+        senderName: senderOverride = null,
+        callOutcome = null,
+        campaignPurpose = null,
+    } = {}
+) {
+    if (isMissedCallPurpose(purpose) && isConnectedCallOutcome(callOutcome)) {
+        throw new Error(`Cannot generate a missed-call email for connected call outcome: ${callOutcome}`);
+    }
     const playbook = await getActivePlaybook(Number(lead.organization_id || 0)).catch(() => null);
     const seller = playbook ? playbookFactsForAi(playbook) : {};
     const senderName = senderOverride || seller.senderName || env.novaSenderName || "NOVA AI";
@@ -270,7 +354,6 @@ export async function draftCadenceEmail(lead, { purpose, previousBodies = [], se
     const research = await resolveResearch(lead);
     const grounded = isGroundedResearch(research);
     const professional = resolveEmailStyle("FIRST_OUTREACH") === "professional";
-    const base = { purpose, firstName, company, senderName, brandName, research, grounded, seller };
     const check = (email) => validateEmailDraft({ ...email, research, noPriorConversation: true, previousBodies });
     let engineContext = null;
     try {
@@ -281,6 +364,19 @@ export async function draftCadenceEmail(lead, { purpose, previousBodies = [], se
     } catch (err) {
         console.warn("[Cadence] engine context unavailable:", err.message);
     }
+    const base = {
+        purpose,
+        firstName,
+        company,
+        senderName,
+        brandName,
+        research,
+        grounded,
+        seller,
+        callOutcome,
+        campaignPurpose,
+        industry: engineContext?.industry || null,
+    };
     const score = (email) => {
         try {
             return engineContext ? scoreExternalDraft(engineContext, email) : null;
@@ -304,6 +400,8 @@ export async function draftCadenceEmail(lead, { purpose, previousBodies = [], se
                 const quality = check(cleaned);
                 if (quality.eligibleToSend) {
                     return finalize(cleaned, {
+                        purpose,
+                        callOutcome,
                         quality,
                         research,
                         grounded,
@@ -319,6 +417,8 @@ export async function draftCadenceEmail(lead, { purpose, previousBodies = [], se
 
     const template = sanitizeOutreachEmail(buildCadenceTemplate(base), senderName);
     return finalize(template, {
+        purpose,
+        callOutcome,
         quality: check(template),
         research,
         grounded,
@@ -327,12 +427,14 @@ export async function draftCadenceEmail(lead, { purpose, previousBodies = [], se
     });
 }
 
-function finalize(email, { quality, research, grounded, generator, engineScore = null }) {
+function finalize(email, { purpose = null, callOutcome = null, quality, research, grounded, generator, engineScore = null }) {
     const reviewReasons = [];
     if (!grounded) reviewReasons.push("WEAK_RESEARCH");
     if (!quality.eligibleToSend) reviewReasons.push(...quality.issues);
     const warnings = (engineScore?.validation_warnings || []).filter((w) => w !== "SHORTER_THAN_GUIDELINE");
     return {
+        purpose,
+        callOutcome: callOutcome || null,
         subject: email.subject,
         text: email.text,
         html: email.html,

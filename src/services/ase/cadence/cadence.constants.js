@@ -117,12 +117,23 @@ export const STEP_PURPOSE = Object.freeze({
     FIRST_CALL: "FIRST_CALL",
     RETRY_CALL: "RETRY_CALL",
     FOLLOW_UP_CALL: "FOLLOW_UP_CALL",
+    FIRST_TOUCH_EMAIL: "FIRST_TOUCH_EMAIL",
     MISSED_CALL_EMAIL: "MISSED_CALL",
+    MISSED_CALL_FOLLOWUP: "MISSED_CALL_FOLLOWUP",
     VALUE_EMAIL: "VALUE",
     INSIGHT_EMAIL: "INSIGHT",
     REVIEW: "REVIEW",
     CLOSE: "CLOSE",
 });
+
+export function isMissedCallPurpose(purpose) {
+    const normalized = String(purpose || "").trim().toUpperCase();
+    return normalized === STEP_PURPOSE.MISSED_CALL_EMAIL || normalized === STEP_PURPOSE.MISSED_CALL_FOLLOWUP;
+}
+
+export function isFirstTouchEmailPurpose(purpose) {
+    return String(purpose || "").trim().toUpperCase() === STEP_PURPOSE.FIRST_TOUCH_EMAIL;
+}
 
 export const DECIDED_BY = Object.freeze({
     POLICY: "POLICY",

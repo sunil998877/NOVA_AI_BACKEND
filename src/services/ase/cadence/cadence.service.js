@@ -26,7 +26,7 @@ import { addQueueJob, getQueue } from "../../queue/queue.registry.js";
 import { JOB_NAMES, QUEUE_NAMES } from "../../queue/queue.constants.js";
 import { shouldEnqueueToRedis } from "../../../config/redis.js";
 import { bodyToHtml } from "../../../utils/outreachEmail.js";
-import { draftCadenceEmail } from "./cadenceEmailDrafter.js";
+import { draftCadenceEmail, isConnectedCallOutcome } from "./cadenceEmailDrafter.js";
 import { stopCadenceForLead } from "./cadenceHalt.js";
 import { conversationFromCall } from "../callbackCall.service.js";
 import { extractCallTranscript } from "../outcomeNormalizer.service.js";
@@ -58,6 +58,7 @@ import {
     STALE_AWAITING_OUTCOME_MS,
     STALE_EXECUTING_MS,
     STEP_STATUS,
+    isMissedCallPurpose,
 } from "./cadence.constants.js";
 
 const MAX_STEP_EXECUTION_ATTEMPTS = 3;
@@ -320,6 +321,7 @@ async function scheduleSteps(enrollment, planned, { modelRec = null, reviveCance
             stepKey: step.step_key,
             action: step.action,
             purpose: step.purpose,
+            callOutcome: isMissedCallPurpose(step.purpose) ? (enrollment.latest_outcome || null) : null,
             dueAt: step.due_at,
             decidedBy: step.decided_by,
             reason: step.decision_reason,
@@ -823,11 +825,30 @@ export async function isCadenceCall(orgId, call) {
 
 async function executeEmail(ctx) {
     const { orgId, step, enrollment, lead, settings } = ctx;
+    let callOutcome = null;
+    if (isMissedCallPurpose(step.purpose)) {
+        callOutcome = enrollment.latest_outcome || null;
+        if (!callOutcome) {
+            const steps = await CadenceStep.listByEnrollment(orgId, enrollment.id).catch(() => []);
+            const lastCall = [...steps].reverse().find((s) => s.action === CADENCE_ACTIONS.CALL && s.result?.result);
+            callOutcome = lastCall?.result?.result || null;
+        }
+        if (isConnectedCallOutcome(callOutcome)) {
+            await audit(orgId, lead.id, "CadenceMissedCallEmailSkipped", {
+                cadenceStepId: step.id,
+                stepKey: step.step_key,
+                purpose: step.purpose,
+                callOutcome,
+                reason: "Missed-call email skipped because call was connected",
+            }, `cadence_missed_skip_${step.id}`, "SKIPPED");
+            return skipAndAdvance(ctx, `Missed-call email skipped for connected call outcome (${callOutcome})`);
+        }
+    }
     const approved = Boolean(step.approved_at);
     let draft = approved ? step.draft : null;
     if (!draft?.subject || !draft?.text) {
         const previousBodies = await CadenceStep.listRecentEmailBodies(orgId, enrollment.id);
-        draft = await draftCadenceEmail(lead, { purpose: step.purpose, previousBodies });
+        draft = await draftCadenceEmail(lead, { purpose: step.purpose, previousBodies, callOutcome });
     }
     const mode = await getOperatingMode(orgId);
     let riskEvaluation = null;
@@ -986,6 +1007,8 @@ async function finishEmailStep(ctx, draft, outcome) {
             cadenceStepId: step.id,
             stepKey: step.step_key,
             purpose: step.purpose,
+            callOutcome: isMissedCallPurpose(step.purpose) ? (draft?.callOutcome || null) : null,
+            scheduledAt: step.due_at || null,
             subject: draft.subject,
             messageId: outcome.messageId,
             simulated: outcome.simulated,
@@ -1046,6 +1069,9 @@ export async function approveEmailStep(orgId, stepId, actorId, edits = {}) {
     const enrollment = await CadenceEnrollment.findById(orgId, step.enrollment_id);
     if (!enrollment || enrollment.status !== ENROLLMENT_STATUS.ACTIVE) throw new CadenceError("Cadence is not active", 409);
     const base = step.draft || {};
+    if (isMissedCallPurpose(step.purpose) && isConnectedCallOutcome(base.callOutcome || enrollment.latest_outcome)) {
+        throw new CadenceError("Cannot approve a missed-call email for a connected call", 409);
+    }
     const subject = String(edits.subject ?? base.subject ?? "").trim();
     const text = String(edits.text ?? base.text ?? "").trim();
     const previousBodies = await CadenceStep.listRecentEmailBodies(orgId, enrollment.id);

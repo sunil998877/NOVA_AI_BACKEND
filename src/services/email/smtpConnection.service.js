@@ -131,7 +131,7 @@ export async function getTransporterForAccount(account) {
 
 export async function testUnsavedSmtpConnection({ host, port, username, password, secure, tlsCiphers }) {
     const portNum = Number(port) || 587;
-    const isSecure = secure !== undefined ? Boolean(secure) : portNum === 465;
+    const isSecure = portNum === 465 ? true : (portNum === 587 ? false : (secure !== undefined ? Boolean(secure) : false));
     const config = await buildTransportConfig(
         {
             host: String(host || "").trim(),
