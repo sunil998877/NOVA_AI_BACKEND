@@ -18,7 +18,7 @@ function startServerWith(jwtEnv) {
     delete childEnv.JWT_SECRET_PREVIOUS;
     delete childEnv.NODE_TEST_CONTEXT;
     Object.assign(childEnv, jwtEnv);
-    // cwd without a .env so dotenv cannot supply the real secret.
+
     return spawnSync(process.execPath, [serverEntry], {
         cwd: os.tmpdir(),
         env: childEnv,

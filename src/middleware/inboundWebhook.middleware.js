@@ -9,10 +9,6 @@ function safeEqual(a, b) {
     return crypto.timingSafeEqual(left, right);
 }
 
-/**
- * Inbound email providers must send INBOUND_EMAIL_WEBHOOK_SECRET as `x-inbound-webhook-secret`
- * (or `Authorization: Bearer <secret>`). Production refuses all calls when the secret is unset.
- */
 export function requireInboundWebhookSecret(secret = env.inboundEmailWebhookSecret, nodeEnv = env.nodeEnv) {
     return (req, res, next) => {
         if (!secret) {

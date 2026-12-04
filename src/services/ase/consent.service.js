@@ -61,7 +61,7 @@ export function consentFromIntake(explicit, flag, source) {
         });
     }
     if (flag === true) return buildConsentRecord({ status: CONSENT_STATUSES.GRANTED, source });
-    // Unchecked UI checkboxes send `false`. That means consent was not collected, not an opt-out.
+
     if (flag === false || flag === 0 || flag === "0") {
         return buildConsentRecord({ status: CONSENT_STATUSES.UNKNOWN, source });
     }

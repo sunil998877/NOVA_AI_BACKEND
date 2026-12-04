@@ -7,8 +7,10 @@ const BRAIN_EVENT_TYPES = new Set([
 const PURPOSE_LABEL = Object.freeze({
     FIRST_CALL: "First call",
     RETRY_CALL: "Retry call",
+    FIRST_TOUCH_EMAIL: "First-touch email",
     MISSED_CALL: "Missed-call email",
     MISSED_CALL_EMAIL: "Missed-call email",
+    MISSED_CALL_FOLLOWUP: "Missed-call follow-up email",
     VALUE: "Value email",
     VALUE_EMAIL: "Value email",
     FOLLOW_UP_CALL: "Follow-up call",

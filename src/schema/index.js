@@ -31,6 +31,7 @@ import { leadImportJobSchema } from "./lead-import-job.schema.js";
 import { aseCadencePolicySchema, aseCadenceEnrollmentSchema, aseCadenceStepSchema } from "./ase-cadence.schema.js";
 import { inboundEmailSchema, emailReplyDraftSchema } from "./inbound-email.schema.js";
 import { salesMeetingSchema } from "./sales-meeting.schema.js";
+import { crmConnectionSchema } from "./crm-connection.schema.js";
 
 export const schemas = [
     organizationSchema,
@@ -72,6 +73,7 @@ export const schemas = [
     inboundEmailSchema,
     emailReplyDraftSchema,
     salesMeetingSchema,
+    crmConnectionSchema,
 ];
 
 export const tableStatements = schemas.map((schema) => schema.createTable);
@@ -105,4 +107,5 @@ export {
     inboundEmailSchema,
     emailReplyDraftSchema,
     salesMeetingSchema,
+    crmConnectionSchema,
 };

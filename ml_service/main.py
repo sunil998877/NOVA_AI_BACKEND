@@ -23,7 +23,6 @@ evaluation = {}
 delay_model = None
 conversion_model = None
 
-
 class DecideRequest(BaseModel):
     email_opens: float = 0
     link_clicks: float = 0
@@ -39,7 +38,6 @@ class DecideRequest(BaseModel):
     fatigue: float = 0
     status: Optional[str] = None
     candidate_actions: list[str] = Field(default_factory=list)
-
 
 def load_models():
     global session, metadata, evaluation, delay_model, conversion_model
@@ -58,7 +56,6 @@ def load_models():
     conversion_model = joblib.load(CONVERSION_PATH)
     evaluation = json.loads(EVAL_PATH.read_text(encoding="utf-8")) if EVAL_PATH.exists() else {}
 
-
 def class_probabilities(vector: np.ndarray) -> dict:
     outputs = session.run(None, {"float_input": vector})
     names = [item.name for item in session.get_outputs()]
@@ -69,14 +66,11 @@ def class_probabilities(vector: np.ndarray) -> dict:
     total = float(probs.sum()) or 1.0
     return {action: float(probs[index] / total) for index, action in enumerate(ACTIONS)}
 
-
 app = FastAPI(title="ASE Decision Model", version="2.1.0")
-
 
 @app.on_event("startup")
 def startup():
     load_models()
-
 
 @app.get("/health")
 def health():
@@ -92,16 +86,13 @@ def health():
         "data_source": metadata.get("data_source", evaluation.get("data_source")),
     }
 
-
 @app.get("/")
 def root():
     return health()
 
-
 @app.get("/favicon.ico")
 def favicon():
     return Response(status_code=204)
-
 
 @app.get("/schema")
 def schema():
@@ -112,13 +103,11 @@ def schema():
         "classes": metadata.get("classes"),
     }
 
-
 @app.get("/metrics")
 def metrics():
     if not evaluation:
         raise HTTPException(status_code=404, detail="No evaluation report. Train with python -m ml_service.train_heads")
     return evaluation
-
 
 @app.post("/decide")
 def decide(body: DecideRequest):

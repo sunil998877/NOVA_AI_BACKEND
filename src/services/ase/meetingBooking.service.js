@@ -14,7 +14,7 @@ const { MEETING_REQUESTED, MEETING_PENDING, MEETING_BOOKED, BOOKING_FAILED, MEET
 const PREFERENCE_EDITABLE = [MEETING_REQUESTED, MEETING_PENDING, BOOKING_FAILED];
 const BOOKABLE = [MEETING_PENDING, BOOKING_FAILED];
 const MIN_LEAD_TIME_MS = 5 * 60 * 1000;
-// Event ids of withdrawn/cancelled events cannot be reused in Google Calendar.
+
 const REVISION_BUMP_CODES = new Set(["EVENT_ID_CONFLICT", "EVENT_NOT_CONFIRMED"]);
 
 export class MeetingError extends Error {
@@ -27,11 +27,6 @@ export class MeetingError extends Error {
     }
 }
 
-/**
- * Accepts an ISO instant ("2026-11-05T09:30:00Z", "...+05:30") or a wall-clock time
- * ("2026-11-05T15:00") interpreted in `timezone`. A timezone is always required so the
- * calendar event and the invite show the prospect's intended local time.
- */
 export function parseMeetingStart(preferredStart, timezone, { now = Date.now() } = {}) {
     if (!timezone || !isValidTimezone(timezone)) {
         throw new MeetingError("A valid IANA timezone is required (e.g. Asia/Kolkata)", "INVALID_TIMEZONE", 422);
@@ -181,7 +176,6 @@ export async function requestMeeting(orgId, leadId, options = {}) {
     return { created: true, meeting };
 }
 
-/** Collect date/time/timezone for a requested meeting; the meeting becomes a pending booking task. */
 export async function setMeetingPreferences(orgId, meetingId, options = {}) {
     const { preferredStart, timezone, durationMinutes, repUserId, preferredText, actorUserId = null } = options;
     const meeting = await loadMeeting(orgId, meetingId);
@@ -235,10 +229,6 @@ async function markBookingFailed(orgId, meeting, code, message, details = {}) {
     return { booked: false, meeting: failed, failure: { code, message, ...details } };
 }
 
-/**
- * Books the meeting in the rep's calendar. MEETING_BOOKED is written only after the
- * provider returns a confirmed event id; every other outcome is BOOKING_FAILED.
- */
 export async function bookMeeting(orgId, meetingId, { actorUserId = null, provider = null } = {}) {
     const meeting = await loadMeeting(orgId, meetingId);
     if (meeting.status === MEETING_BOOKED && meeting.calendar_event_id) {
@@ -410,7 +400,6 @@ export async function cancelMeeting(orgId, meetingId, { reason = null, actorUser
 const overlapsOnly = (busy, start, end) =>
     busy.filter((slot) => !(new Date(slot.start).getTime() === start.getTime() && new Date(slot.end).getTime() === end.getTime()));
 
-/** Booked meetings move in the calendar first; the stored time only changes after the provider confirms. */
 export async function rescheduleMeeting(orgId, meetingId, options = {}) {
     const { preferredStart, timezone, durationMinutes, actorUserId = null, provider = null } = options;
     const meeting = await loadMeeting(orgId, meetingId);

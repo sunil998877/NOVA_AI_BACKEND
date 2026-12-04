@@ -33,7 +33,6 @@ CONVERSION_PATH = MODEL_DIR / "conversion_model.joblib"
 EVAL_PATH = MODEL_DIR / "evaluation.json"
 LABELED_PATH = Path(os.environ.get("ASE_ML_TRAINING_PATH") or MODEL_DIR / "training_rows.jsonl")
 
-
 def teacher_action(raw):
     clicks = raw["link_clicks"]
     email_att = raw["email_attempts"]
@@ -67,7 +66,6 @@ def teacher_action(raw):
         return 0
     return 2
 
-
 def delay_target(raw, action):
     clicks = raw["link_clicks"]
     email_att = raw["email_attempts"]
@@ -84,12 +82,10 @@ def delay_target(raw, action):
         return 1.0
     return 24.0
 
-
 def conversion_target(raw):
     if raw["link_clicks"] >= 1 or (raw["email_opens"] >= 2 and raw["engagement_score"] >= 45):
         return 1
     return 0
-
 
 def make_raw_row(rng):
     opens = float(rng.integers(0, 9))
@@ -116,7 +112,6 @@ def make_raw_row(rng):
     raw["recent_click"] = 1.0 if clicks > 0 and hours <= 48 else 0.0
     raw["fatigue"] = min(1.0, (email_att / 3.0) * 0.6 + (voice_att / 2.0) * 0.4)
     return raw
-
 
 def load_labeled_rows():
     if not LABELED_PATH.exists():
@@ -156,7 +151,6 @@ def load_labeled_rows():
         rows.append((raw, int(action), float(delay), int(converted)))
     return rows or None
 
-
 def build_dataset(samples=4800, seed=42):
     labeled = load_labeled_rows()
     if labeled:
@@ -165,7 +159,7 @@ def build_dataset(samples=4800, seed=42):
         delays = [delay for _, _, delay, _ in labeled]
         conversions = [converted for _, _, _, converted in labeled]
         source = "labeled_file"
-        # Fewer than 800 real rows overfit; keep every live lead and fill with teacher examples.
+                                                                                                
         if len(labeled) < 800:
             rng = np.random.default_rng(seed)
             extra = max(samples - len(labeled), 0)
@@ -204,7 +198,6 @@ def build_dataset(samples=4800, seed=42):
         "synthetic_teacher",
     )
 
-
 def split_time_aware(features, actions, delays, conversions, seed=42):
     n = len(features)
     hours_idx = FEATURE_NAMES.index("hours_since_last_touch")
@@ -226,16 +219,13 @@ def split_time_aware(features, actions, delays, conversions, seed=42):
         conversions[test_idx],
     )
 
-
 def relu(x):
     return np.maximum(0, x)
-
 
 def softmax(x):
     shifted = x - np.max(x, axis=-1, keepdims=True)
     exp = np.exp(shifted)
     return exp / np.sum(exp, axis=-1, keepdims=True)
-
 
 def train_action_mlp(x_train, y_train, x_test, y_test, epochs=220, lr=0.03):
     n_classes = 3
@@ -274,7 +264,6 @@ def train_action_mlp(x_train, y_train, x_test, y_test, epochs=220, lr=0.03):
     test_probs = softmax(test_h2 @ w3 + b3)
     test_pred = np.argmax(test_probs, axis=-1)
     return (w1, b1, w2, b2, w3, b3), test_pred, test_probs
-
 
 def export_onnx(weights):
     from onnx import TensorProto, helper, save
@@ -318,7 +307,6 @@ def export_onnx(weights):
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     save(model, ONNX_PATH)
 
-
 def class_metrics(y_true, y_pred):
     precision, recall, f1, support = precision_recall_fscore_support(
         y_true, y_pred, labels=[0, 1, 2], zero_division=0
@@ -332,7 +320,6 @@ def class_metrics(y_true, y_pred):
         }
         for i, name in enumerate(("EMAIL", "CALL", "WAIT"))
     }
-
 
 def train_and_save(samples=4800, seed=42):
     features, actions, delays, conversions, source = build_dataset(samples=samples, seed=seed)
@@ -428,7 +415,6 @@ def train_and_save(samples=4800, seed=42):
         "evaluation_path": str(EVAL_PATH),
     }))
     return evaluation
-
 
 if __name__ == "__main__":
     train_and_save()

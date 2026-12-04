@@ -1,4 +1,4 @@
-import { getOpenAiClient } from "../../../controllers/OpenAI/client.js";
+import { createChatCompletion, getOpenAiClient } from "../../../controllers/OpenAI/client.js";
 import { Suppression } from "../../../models/suppression.model.js";
 import { LeadEvent } from "../../../models/lead-event.model.js";
 import { bodyToHtml, formatFirstName, sanitizeOutreachEmail, stripSignoff } from "../../../utils/outreachEmail.js";
@@ -7,15 +7,26 @@ import { consentForAction } from "../consent.service.js";
 import { analyzeContactRole } from "./contactRole.js";
 import { analyzeIndustry } from "./industryContext.js";
 import { buildResearchContext, RESEARCH_STRENGTH, evidenceById } from "./researchContext.js";
-import { buildProductKnowledge, resolveProductKnowledge } from "./productKnowledge.js";
+import { buildProductKnowledge, resolveProductKnowledge, selectCapabilities } from "./productKnowledge.js";
 import { CONVERSATION_STAGES, loadCommunicationHistory, summarizeHistory } from "./communicationHistory.js";
 import { buildPersonalizationStrategy } from "./personalizationStrategy.js";
 import { buildSystemPrompt, buildUserPrompt } from "./emailPrompt.js";
+import { buildProfessionalSystemPrompt, buildProfessionalUserPrompt } from "./professionalEmailPrompt.js";
 import { composeFallbackEmail } from "./emailComposer.js";
-import { CONVERSATION_BLOCKERS, MIN_ACCEPTABLE_SCORE, scoreEmail, usedFactRefs } from "./emailScoring.js";
+import { composeProfessionalFallbackEmail } from "./professionalEmailComposer.js";
+import { CONVERSATION_BLOCKERS, MIN_ACCEPTABLE_SCORE, MIN_AUTO_SEND_SCORE, scoreEmail, scoreEmailWithOpenAi, usedFactRefs } from "./emailScoring.js";
 import { buildFingerprint, checkSimilarity, normalizeForComparison } from "./emailSimilarity.js";
 
-export const GENERATION_VERSION = "nova-sales-email/2.1";
+export const GENERATION_VERSION = "nova-sales-email/2.2";
+
+export function resolveEmailStyle(stage = null) {
+    const configured = String(process.env.ASE_EMAIL_STYLE || "professional").trim().toLowerCase();
+    if (configured === "concise" || configured === "legacy") return "concise";
+    if (stage && stage !== CONVERSATION_STAGES.FIRST_OUTREACH && stage !== CONVERSATION_STAGES.FOLLOW_UP_NO_REPLY) {
+        return "concise";
+    }
+    return "professional";
+}
 
 export const GENERATION_STATUS = Object.freeze({
     READY: "READY",
@@ -132,10 +143,10 @@ function parseModelDraft(raw) {
     } catch {
         return null;
     }
-    const subject = String(parsed.subject || "").replace(/\s+/g, " ").trim();
+    const subject = String(parsed.recommended_subject || parsed.subject || "").replace(/\s+/g, " ").trim();
     let paragraphs = Array.isArray(parsed.paragraphs)
         ? parsed.paragraphs.map((item) => String(item || "").trim()).filter(Boolean)
-        : String(parsed.body || parsed.text || "").split(/\n{2,}/).map((item) => item.trim()).filter(Boolean);
+        : String(parsed.email_body || parsed.body || parsed.text || "").split(/\n{2,}/).map((item) => item.trim()).filter(Boolean);
     let cta = String(parsed.cta || "").trim();
     paragraphs = paragraphs
         .filter((item) => !/^(hi|hello|dear)\b[^\n]{0,40},?$/i.test(item))
@@ -144,29 +155,49 @@ function parseModelDraft(raw) {
     if (!cta && paragraphs.length && /\?\s*$/.test(paragraphs[paragraphs.length - 1])) cta = paragraphs.pop();
     if (cta && paragraphs.length && paragraphs[paragraphs.length - 1] === cta) paragraphs.pop();
     if (!subject || !paragraphs.length) return null;
+    const maxParagraphs = 8;
+    const personalizationPoints = Array.isArray(parsed.personalization_points) ? parsed.personalization_points.map(String).filter(Boolean) : [];
+    const fallbackReason = personalizationPoints.length ? personalizationPoints.join("; ") : null;
     return {
         subject,
-        paragraphs: paragraphs.slice(0, 5),
+        subjectOptions: Array.isArray(parsed.subject_options) ? parsed.subject_options.map(String).slice(0, 3) : [],
+        paragraphs: paragraphs.slice(0, maxParagraphs),
         cta,
         factRefs: Array.isArray(parsed.factRefs) ? parsed.factRefs.map(String).slice(0, 8) : [],
-        capabilitiesUsed: Array.isArray(parsed.capabilitiesUsed) ? parsed.capabilitiesUsed.map(String).slice(0, 5) : [],
-        detectedIndustry: parsed.detectedIndustry ? String(parsed.detectedIndustry).slice(0, 80) : null,
-        personalizationReason: parsed.personalizationReason ? String(parsed.personalizationReason).slice(0, 400) : null,
+        capabilitiesUsed: Array.isArray(parsed.capabilitiesUsed)
+            ? parsed.capabilitiesUsed.map(String).slice(0, 6)
+            : Array.isArray(parsed.features_highlighted)
+                ? parsed.features_highlighted.map(String).slice(0, 6)
+                : [],
+        detectedIndustry: (parsed.detectedIndustry || parsed.industry_detected) ? String(parsed.detectedIndustry || parsed.industry_detected).slice(0, 80) : null,
+        personalizationReason: (parsed.personalizationReason || fallbackReason) ? String(parsed.personalizationReason || fallbackReason).slice(0, 400) : null,
         needsHumanInput: [],
     };
 }
 
 async function generateWithModel(client, context, strategy, feedback, attempt) {
-    const completion = await client.chat.completions.create({
-        model: process.env.ASE_EMAIL_MODEL || process.env.ASE_RESEARCH_MODEL || "gpt-4o-mini",
-        temperature: Math.min(0.55 + attempt * 0.1, 0.85),
-        response_format: { type: "json_object" },
+    const style = context.emailStyle || resolveEmailStyle(strategy?.stage);
+    const system = style === "professional"
+        ? buildProfessionalSystemPrompt(context)
+        : buildSystemPrompt(context);
+    const user = style === "professional"
+        ? buildProfessionalUserPrompt({ ...context, strategy, feedback })
+        : buildUserPrompt({ ...context, strategy, feedback });
+    const completion = await createChatCompletion(client, {
+        role: "main",
+        reasoningEffort: "medium",
+        temperature: style === "professional"
+            ? Math.min(0.45 + attempt * 0.08, 0.7)
+            : Math.min(0.55 + attempt * 0.1, 0.85),
+        responseFormat: { type: "json_object" },
         messages: [
-            { role: "system", content: buildSystemPrompt(context) },
-            { role: "user", content: buildUserPrompt({ ...context, strategy, feedback }) },
+            { role: "system", content: system },
+            { role: "user", content: user },
         ],
     });
-    return parseModelDraft(completion.choices?.[0]?.message?.content);
+    const draft = parseModelDraft(completion.choices?.[0]?.message?.content);
+    if (draft) draft.style = style;
+    return draft;
 }
 
 function signatureFor(knowledge) {
@@ -176,8 +207,12 @@ function signatureFor(knowledge) {
         : sender;
 }
 
-function evaluateCandidate(draft, context, strategy, generator) {
-    const greeting = `Hi ${context.firstName},`;
+async function evaluateCandidate(draft, context, strategy, generator, options = {}) {
+    const companyLabel = context.company && context.company !== "your company" ? context.company : "there";
+    const style = draft.style || context.emailStyle || resolveEmailStyle(strategy?.stage);
+    const greeting = style === "professional"
+        ? `Hi ${companyLabel === "there" ? context.firstName : `${companyLabel} Team`},`
+        : `Hi ${context.firstName},`;
     const body = [...draft.paragraphs, draft.cta].filter(Boolean).join("\n\n");
     const cleaned = sanitizeOutreachEmail({ subject: draft.subject, text: `${greeting}\n\n${body}` }, signatureFor(context.knowledge));
     const similarity = checkSimilarity({ subject: cleaned.subject, text: cleaned.text }, {
@@ -188,13 +223,19 @@ function evaluateCandidate(draft, context, strategy, generator) {
         capabilitiesUsed: draft.capabilitiesUsed,
         stage: strategy.stage,
     });
-    const quality = scoreEmail({ ...draft, greeting, subject: cleaned.subject, text: cleaned.text }, { ...context, strategy });
+    const quality = options.skipModelScoring
+        ? scoreEmail({ ...draft, greeting, subject: cleaned.subject, text: cleaned.text }, { ...context, strategy, emailStyle: style })
+        : await scoreEmailWithOpenAi(
+            { ...draft, greeting, subject: cleaned.subject, text: cleaned.text },
+            { ...context, strategy, emailStyle: style },
+            { client: options.client || null }
+        );
     const retryIssues = [
         ...quality.conversationIssues.filter((issue) => CONVERSATION_BLOCKERS.has(issue)),
         ...similarity.issues.filter((issue) => SIMILARITY_RETRY_ISSUES.has(issue)),
     ];
     const acceptable = quality.hardGate.passed && quality.score >= MIN_ACCEPTABLE_SCORE && !retryIssues.length && !draft.needsHumanInput?.length;
-    return { draft: { ...draft, greeting }, email: cleaned, quality, similarity, strategy, generator, retryIssues, acceptable };
+    return { draft: { ...draft, greeting, style }, email: cleaned, quality, similarity, strategy, generator, retryIssues, acceptable };
 }
 
 function rank(candidate) {
@@ -219,8 +260,8 @@ function feedbackFor(candidate) {
 }
 
 function statusFor(candidate, context) {
-    if (!candidate.quality.hardGate.passed) return GENERATION_STATUS.FAILED_VALIDATION;
-    if (!candidate.acceptable || candidate.similarity.blocking) return GENERATION_STATUS.NEEDS_REVIEW;
+    if (!candidate.quality.hardGate.passed || candidate.quality.score < MIN_ACCEPTABLE_SCORE) return GENERATION_STATUS.FAILED_VALIDATION;
+    if (!candidate.acceptable || candidate.similarity.blocking || candidate.quality.score < MIN_AUTO_SEND_SCORE) return GENERATION_STATUS.NEEDS_REVIEW;
     const firstTouch = [CONVERSATION_STAGES.FIRST_OUTREACH, CONVERSATION_STAGES.FOLLOW_UP_NO_REPLY].includes(candidate.strategy.stage);
     if (firstTouch && context.research.strength === RESEARCH_STRENGTH.NONE) return GENERATION_STATUS.NEEDS_REVIEW;
     return GENERATION_STATUS.READY;
@@ -260,14 +301,16 @@ export function formatEngineResult(candidate, context, { attempts = [] } = {}) {
     const evidence = evidenceById(context.research);
     const body = [...draft.paragraphs, draft.cta].filter(Boolean).join("\n\n");
     const usedRefs = usedFactRefs(draft, body, context.research);
+    const style = draft.style || context.emailStyle || resolveEmailStyle(strategy?.stage);
+    const wordCount = String(body || "").trim().split(/\s+/).filter(Boolean).length;
     const warnings = [...new Set([
         ...(context.compliance.warnings || []),
         ...quality.warnings,
-        ...similarity.issues,
+        ...similarity.issues.filter((issue) => issue !== "REPEATED_SUBJECT_ACROSS_LEADS"),
         ...(draft.needsHumanInput?.length ? ["NEEDS_HUMAN_INPUT"] : []),
         ...(context.research.strength === RESEARCH_STRENGTH.NONE ? ["INSUFFICIENT_RESEARCH"] : []),
         ...(context.research.disputed?.length ? ["DISPUTED_FACTS_EXCLUDED"] : []),
-    ])];
+    ])].filter((issue) => !(issue === "SHORTER_THAN_GUIDELINE" && style === "professional" && wordCount >= 70));
     const fingerprint = {
         ...buildFingerprint({ subject: email.subject, text: email.text }, {
             firstName: context.firstName,
@@ -351,18 +394,27 @@ export async function composeSalesEmail(context, { client = null, attemptsLimit 
     const attempts = [];
     let best = null;
     let feedback = [];
+    const emailStyle = context.emailStyle || resolveEmailStyle(context.history?.stage);
+    const styledContext = { ...context, emailStyle };
 
     if (client) {
         for (let attempt = 0; attempt < attemptsLimit; attempt += 1) {
-            const strategy = buildPersonalizationStrategy({ ...context, attempt });
+            const strategy = buildPersonalizationStrategy({ ...styledContext, attempt });
+            if (emailStyle === "professional" && strategy.stage === CONVERSATION_STAGES.FIRST_OUTREACH) {
+                strategy.length = { min: 120, max: 320 };
+                strategy.capabilities = selectCapabilities(styledContext.knowledge, styledContext.role, {
+                    industry: styledContext.industry,
+                    count: 6,
+                });
+            }
             try {
-                const draft = await generateWithModel(client, context, strategy, feedback, attempt);
+                const draft = await generateWithModel(client, styledContext, strategy, feedback, attempt);
                 if (!draft) {
                     attempts.push({ attempt, generator: "openai", error: "UNPARSEABLE_RESPONSE" });
                     continue;
                 }
-                const candidate = evaluateCandidate(draft, context, strategy, "openai");
-                attempts.push({ attempt, generator: "openai", score: candidate.quality.score, failures: candidate.quality.hardGate.failures, retryIssues: candidate.retryIssues });
+                const candidate = await evaluateCandidate(draft, styledContext, strategy, emailStyle === "professional" ? "openai_professional" : "openai", { client });
+                attempts.push({ attempt, generator: candidate.generator, score: candidate.quality.score, failures: candidate.quality.hardGate.failures, retryIssues: candidate.retryIssues });
                 if (!best || rank(candidate) > rank(best)) best = candidate;
                 if (candidate.acceptable) break;
                 feedback = feedbackFor(candidate);
@@ -375,8 +427,21 @@ export async function composeSalesEmail(context, { client = null, attemptsLimit 
 
     if (!best?.acceptable) {
         for (let attempt = 0; attempt < 3; attempt += 1) {
-            const strategy = buildPersonalizationStrategy({ ...context, attempt: attempt + 10 });
-            const candidate = evaluateCandidate(composeFallbackEmail({ ...context, strategy }), context, strategy, "composer");
+            const strategy = buildPersonalizationStrategy({ ...styledContext, attempt: attempt + 10 });
+            if (emailStyle === "professional" && strategy.stage === CONVERSATION_STAGES.FIRST_OUTREACH) {
+                strategy.length = { min: 120, max: 320 };
+                strategy.capabilities = selectCapabilities(styledContext.knowledge, styledContext.role, {
+                    industry: styledContext.industry,
+                    count: 6,
+                });
+                const draft = composeProfessionalFallbackEmail({ ...styledContext, strategy });
+                const candidate = await evaluateCandidate(draft, styledContext, strategy, "composer_professional", { client });
+                attempts.push({ attempt, generator: "composer_professional", score: candidate.quality.score, failures: candidate.quality.hardGate.failures });
+                if (!best || rank(candidate) > rank(best)) best = candidate;
+                if (candidate.acceptable) break;
+                continue;
+            }
+            const candidate = await evaluateCandidate(composeFallbackEmail({ ...styledContext, strategy }), styledContext, strategy, "composer", { client });
             attempts.push({ attempt, generator: "composer", score: candidate.quality.score, failures: candidate.quality.hardGate.failures });
             if (!best || rank(candidate) > rank(best)) best = candidate;
             if (candidate.acceptable) break;
@@ -408,7 +473,10 @@ export async function rescoreEditedEmail(lead, { subject, text }, options = {}) 
     const strategy = buildPersonalizationStrategy({ ...context, attempt: 0 });
     const draft = draftFromText(subject, text);
     draft.factRefs = (meta.outreach_email?.research_fact_references || []).map((item) => item?.id).filter(Boolean);
-    const candidate = evaluateCandidate(draft, context, strategy, "human_edit");
+    const candidate = await evaluateCandidate(draft, context, strategy, "human_edit", {
+        client: options.skipModelScoring ? null : getOpenAiClient(),
+        skipModelScoring: Boolean(options.skipModelScoring),
+    });
     const result = formatEngineResult(candidate, context);
     if (result.generation_status === GENERATION_STATUS.NEEDS_REVIEW || result.generation_status === GENERATION_STATUS.READY) {
         result.generation_status = GENERATION_STATUS.NEEDS_REVIEW;
@@ -438,14 +506,36 @@ export function buildOfflineContext({ lead, research = null, playbook = null, pr
 }
 
 export function scoreExternalDraft(context, { subject, text }) {
+    const emailStyle = context.emailStyle || resolveEmailStyle(context.history?.stage);
     const strategy = buildPersonalizationStrategy({ ...context, attempt: 0 });
-    const candidate = evaluateCandidate(draftFromText(subject, text), context, strategy, "external");
+    if (emailStyle === "professional") {
+        strategy.length = { min: 120, max: 320 };
+    }
+    const draft = draftFromText(subject, text);
+    const companyLabel = context.company && context.company !== "your company" ? context.company : "there";
+    const greeting = emailStyle === "professional"
+        ? `Hi ${companyLabel === "there" ? context.firstName : `${companyLabel} Team`},`
+        : `Hi ${context.firstName},`;
+    const body = [...draft.paragraphs, draft.cta].filter(Boolean).join("\n\n");
+    const cleaned = sanitizeOutreachEmail({ subject: draft.subject, text: `${greeting}\n\n${body}` }, signatureFor(context.knowledge));
+    const similarity = checkSimilarity({ subject: cleaned.subject, text: cleaned.text }, {
+        firstName: context.firstName,
+        company: context.company,
+        history: context.history,
+        orgRecent: context.orgRecent,
+        capabilitiesUsed: draft.capabilitiesUsed,
+        stage: strategy.stage,
+    });
+    const quality = scoreEmail(
+        { ...draft, greeting, subject: cleaned.subject, text: cleaned.text },
+        { ...context, strategy, emailStyle }
+    );
     return {
-        quality_score: candidate.quality.score,
-        quality_band: candidate.quality.band,
-        quality_breakdown: candidate.quality.breakdown,
-        validation_warnings: [...candidate.quality.warnings, ...candidate.similarity.issues],
-        hard_gate: { passed: candidate.quality.hardGate.passed, failures: candidate.quality.hardGate.failures },
+        quality_score: quality.score,
+        quality_band: quality.band,
+        quality_breakdown: quality.breakdown,
+        validation_warnings: [...quality.warnings, ...similarity.issues.filter((issue) => issue !== "REPEATED_SUBJECT_ACROSS_LEADS")],
+        hard_gate: { passed: quality.hardGate.passed, failures: quality.hardGate.failures },
         industry: context.industry.label,
         persona: context.role.label,
     };

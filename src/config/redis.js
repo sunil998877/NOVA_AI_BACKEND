@@ -32,7 +32,7 @@ function warnIfUnreachableHost(host) {
     warnedInternalHost = true;
     console.error(
         `[Redis] ${host} is a Railway private hostname, not a public Redis URL.\n` +
-        "  It only works inside Railway. This machine will use redis://127.0.0.1:6379 instead.\n" +
+        "  It only works inside Railway. This machine will use redis://127.0.0.1 instead.\n" +
         "  To use Railway from local, set REDIS_PUBLIC_URL to the TCP Proxy URL (*.proxy.rlwy.net)."
     );
 }

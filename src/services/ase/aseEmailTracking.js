@@ -17,7 +17,7 @@ function shouldSkipHref(href) {
     if (/^(mailto:|tel:|#|javascript:)/i.test(value)) return true;
     if (/\/api\/track(?:ing)?\//i.test(value)) return true;
     if (/unsubscribe/i.test(value)) return true;
-    if (!/^https?:\/\//i.test(value)) return true;
+    if (!/^https?:\/\//.test(value)) return true;
     return false;
 }
 

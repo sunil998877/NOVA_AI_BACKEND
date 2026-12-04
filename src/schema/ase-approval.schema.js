@@ -1,8 +1,10 @@
 export const APPROVAL_STATUSES = Object.freeze({
     PENDING: "PENDING",
     APPROVED: "APPROVED",
+    AUTO_APPROVED: "AUTO_APPROVED",
     HELD: "HELD",
     REJECTED: "REJECTED",
+    BLOCKED: "BLOCKED",
     EXPIRED: "EXPIRED",
 });
 
@@ -15,7 +17,7 @@ export const aseApprovalSchema = {
         organization_id INT NOT NULL,
         lead_id INT NOT NULL,
         action_type VARCHAR(32) NOT NULL,
-        status ENUM('PENDING', 'APPROVED', 'HELD', 'REJECTED', 'EXPIRED') NOT NULL DEFAULT 'PENDING',
+        status ENUM('PENDING', 'APPROVED', 'AUTO_APPROVED', 'HELD', 'REJECTED', 'BLOCKED', 'EXPIRED') NOT NULL DEFAULT 'PENDING',
         payload JSON NULL,
         requested_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         reviewed_by INT NULL,

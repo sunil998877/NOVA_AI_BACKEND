@@ -94,7 +94,6 @@ export async function releaseLock(name, token) {
     } catch (_) {}
 }
 
-// Fails open (runs) when Redis is unavailable; callers must still rely on atomic DB claims.
 export async function withCycleLock(name, ttlMs, fn) {
     const token = await acquireLock(name, ttlMs);
     if (!token) return { lockHeld: true };

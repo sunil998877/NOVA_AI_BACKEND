@@ -50,7 +50,7 @@ export const FollowUpEnrollment = {
         const params = [Number(orgId)];
 
         if (status) {
-            where.push("status = ?");
+            where.push("UPPER(status) = UPPER(?)");
             params.push(status);
         }
 
@@ -62,6 +62,20 @@ export const FollowUpEnrollment = {
             params
         );
         return rows.map(mapRow);
+    },
+
+    async count(orgId = 1, { status = null } = {}) {
+        const where = ["organization_id = ?"];
+        const params = [Number(orgId)];
+        if (status) {
+            where.push("UPPER(status) = UPPER(?)");
+            params.push(status);
+        }
+        const rows = await query(
+            `SELECT COUNT(*) AS total FROM ${table} WHERE ${where.join(" AND ")}`,
+            params
+        );
+        return Number(rows[0]?.total || 0);
     },
 
     async countByStatus(orgId = 1) {

@@ -41,8 +41,7 @@ export async function enqueueCompanyResearchJob(lead, { force = false } = {}) {
     if (!lead?.id) return null;
     if (!shouldEnqueueToRedis() || !getQueue(QUEUE_NAMES.COMPANY_RESEARCH)) return null;
     const orgId = Number(lead.organization_id || 1);
-    // Unique job ids avoid completed BullMQ jobs blocking re-research forever.
-    // Minute bucket still collapses burst duplicates within the same minute unless force=true.
+
     const refreshBucket = force
         ? `:refresh:${Date.now()}`
         : `:t:${Math.floor(Date.now() / 60000)}`;
@@ -52,7 +51,7 @@ export async function enqueueCompanyResearchJob(lead, { force = false } = {}) {
         { leadId: Number(lead.id), organizationId: orgId, userId: lead.user_id || null, force: Boolean(force) },
         { jobId: `research:${orgId}:${lead.id}${refreshBucket}` }
     );
-    // Treat sticky duplicates as "not queued" so callers can fall back in-process.
+
     if (queued?.duplicate) return null;
     return queued;
 }
@@ -61,7 +60,7 @@ export async function enqueueEmailPersonalizationJob(lead, research = null) {
     if (!lead?.id) return null;
     if (!shouldEnqueueToRedis() || !getQueue(QUEUE_NAMES.EMAIL_PERSONALIZATION)) return null;
     const orgId = Number(lead.organization_id || 1);
-    // Do not reuse a sticky job id: completed BullMQ jobs can block re-draft after research refresh.
+
     return addQueueJob(
         QUEUE_NAMES.EMAIL_PERSONALIZATION,
         JOB_NAMES.DRAFT_EMAIL,

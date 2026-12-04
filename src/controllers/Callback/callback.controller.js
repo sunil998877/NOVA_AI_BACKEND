@@ -35,6 +35,28 @@ export const listCallbacks = asyncHandler(async (req, res) => {
     return res.status(200).json({ data: items, stats });
 });
 
+export const clearOpenCallbacks = asyncHandler(async (req, res) => {
+    const orgId = Number(req.user.organization_id || 1);
+    const reason = String(req.body?.reason || "Cleared all prospects from callback queue").slice(0, 180);
+    const { cleared, leadIds } = await Callback.cancelAllOpen(orgId, reason);
+
+    for (const leadId of leadIds) {
+        const lead = await Lead.findById(leadId, orgId).catch(() => null);
+        const status = String(lead?.status || "").toUpperCase();
+        const updates = {
+            callback_due: null,
+            next_action: null,
+            next_action_time: null,
+        };
+        if (status === "CALLBACK_SCHEDULED") {
+            updates.status = "CONTACTED";
+        }
+        await Lead.updateById(leadId, updates, orgId).catch(() => null);
+    }
+
+    return res.status(200).json({ data: { cleared, leadsReset: leadIds.length } });
+});
+
 export const getCallback = asyncHandler(async (req, res) => {
     const orgId = Number(req.user.organization_id || 1);
     const item = await Callback.findById(orgId, req.params.id);
@@ -127,13 +149,28 @@ export const updateCallback = asyncHandler(async (req, res) => {
     }
 
     const updated = await Callback.updateById(orgId, req.params.id, updates);
+    const nextStatus = String(updates.status || existing.status || "").toUpperCase();
+    const isCancelling = nextStatus === "CANCELLED" || nextStatus === "CANCELED";
+
+    if (isCancelling && existing.lead_id) {
+        const lead = await Lead.findById(existing.lead_id, orgId).catch(() => null);
+        const leadUpdates = {
+            callback_due: null,
+            next_action: null,
+            next_action_time: null,
+        };
+        if (String(lead?.status || "").toUpperCase() === "CALLBACK_SCHEDULED") {
+            leadUpdates.status = "CONTACTED";
+        }
+        await Lead.updateById(existing.lead_id, leadUpdates, orgId).catch(() => null);
+    }
 
     await LeadEvent.create({
         organization_id: orgId,
         lead_id: existing.lead_id,
         user_id: req.user.id,
         channel: "SYSTEM",
-        event_type: isCompleting ? "CALLBACK_COMPLETED" : "CALLBACK_UPDATED",
+        event_type: isCompleting ? "CALLBACK_COMPLETED" : isCancelling ? "CALLBACK_CANCELLED" : "CALLBACK_UPDATED",
         status: updates.status || existing.status,
         payload: {
             callbackId: existing.id,

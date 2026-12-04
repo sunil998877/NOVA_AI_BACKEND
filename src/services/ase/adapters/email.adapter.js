@@ -1,12 +1,13 @@
 import crypto from "crypto";
 import { BaseChannelAdapter } from "./base.adapter.js";
 import { unifiedDeliveryService } from "../../email/unifiedDelivery.service.js";
+import { emailAccountService } from "../../email/emailAccount.service.js";
 import { env } from "../../../config/env.js";
 import { draftCompanyPersonalizedEmail } from "../leadEmailDrafter.service.js";
 import { Lead } from "../../../models/lead.model.js";
 import { LeadEvent } from "../../../models/lead-event.model.js";
 import { resolvePublicBaseUrl } from "../../../utils/publicBaseUrl.js";
-import { sanitizeOutreachEmail } from "../../../utils/outreachEmail.js";
+import { bodyToHtml, sanitizeOutreachEmail, stripMarkdownStars } from "../../../utils/outreachEmail.js";
 import { isSendableDraft, recordSentOutreach, toStoredOutreachEmail } from "../emailEngine/salesEmailEngine.service.js";
 import { prepareAseTrackedHtml } from "../aseEmailTracking.js";
 
@@ -70,7 +71,7 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
             const verdict = isSendableDraft(outgoing, { approved: Boolean(payload.approved) });
             if (!verdict.sendable) {
                 if (lead.id && outgoing !== storedEmail) {
-                    await Lead.updateById(lead.id, { metadata: { ...currentMeta, company_research: companyResearch || currentMeta.company_research || null } }, lead.organization_id || 1).catch(() => {});
+                    await Lead.updateById(lead.id, { metadata: { ...currentMeta, company_research: companyResearch || currentMeta.company_research || null } }, lead.organization_id || 1).catch(() => { });
                 }
                 return {
                     channel: "EMAIL",
@@ -89,6 +90,12 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
             bodyHtml = cleaned.html;
         }
 
+        if (bodyText) {
+            const forHtml = String(bodyText);
+            bodyText = stripMarkdownStars(forHtml);
+            bodyHtml = bodyToHtml(forHtml);
+        }
+
         if (lead.id && subject && (bodyText || bodyHtml) && !currentMeta.outreach_email?.subject) {
             currentMeta.outreach_email = {
                 subject,
@@ -98,10 +105,6 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
                 is_edited: false,
             };
             currentMeta.outreach_status = "ready";
-        }
-
-        if (!bodyHtml && bodyText) {
-            bodyHtml = `<p>${String(bodyText).replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`;
         }
 
         const openToken = currentMeta.outreach_open_token || crypto.randomBytes(24).toString("hex");
@@ -129,7 +132,7 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
             };
             try {
                 await Lead.updateById(lead.id, { metadata: currentMeta }, lead.organization_id || 1);
-            } catch (_) {}
+            } catch (_) { }
         }
         const markSent = async () => {
             if (!lead.id || payload.subject) return;
@@ -189,14 +192,17 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
                 ? JSON.parse(lead.attempt_counters || "{}")
                 : (lead.attempt_counters || {});
             const idempotencyKey = payload.idempotencyKey || `ase_lead_${lead.id}_email_${Number(counters.email || 0)}`;
+            const selectedSenderId = payload.senderAccountId || (await emailAccountService.getSelectedSenderId(lead.organization_id || 1, payload.userId || null).catch(() => null));
             const result = await unifiedDeliveryService.deliverSingle({
                 orgId: lead.organization_id || 1,
+                userId: payload.userId || null,
                 to: lead.email,
                 subject,
                 html: bodyHtml,
                 text: bodyText,
-                fromAddress,
-                replyTo: payload.replyTo || senderEmail,
+                fromAddress: selectedSenderId ? null : fromAddress,
+                replyTo: selectedSenderId ? null : (payload.replyTo || senderEmail),
+                senderAccountId: selectedSenderId || null,
                 leadId: lead.id,
                 idempotencyKey,
             });

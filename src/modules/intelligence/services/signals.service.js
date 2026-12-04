@@ -27,11 +27,10 @@ function factsOf(research, field) {
     return (research?.facts || []).filter((fact) => fact.field === field && fact.verificationStatus === "verified");
 }
 
-// Evidence-backed hooks only: each signal carries the URL it came from.
 export function buildOutreachSignals(research) {
     if (!research) return [];
     const signals = [];
-    // The verbatim quote is used instead of the model's paraphrase, which can misstate relationships between real names.
+
     const events = factsOf(research, "web_event")
         .filter((fact) => fact.date && fact.evidenceExcerpt)
         .sort((a, b) => String(b.date).localeCompare(String(a.date)))

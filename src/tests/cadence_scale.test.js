@@ -4,7 +4,7 @@ import { evaluateCapacity } from "../services/ase/capacityPacing.service.js";
 import { CALL_RESULT, DEFAULT_CADENCE_SETTINGS, STEP_PURPOSE } from "../services/ase/cadence/cadence.constants.js";
 import { decideAfterCall, planFirstStep } from "../services/ase/cadence/cadencePolicy.js";
 
-const WEEKDAY_10 = new Date("2026-10-27T04:30:00.000Z"); // Tue 10:00 IST
+const WEEKDAY_10 = new Date("2026-10-27T04:30:00.000Z");
 const LEADS = 10_000;
 const WORKERS = 20;
 

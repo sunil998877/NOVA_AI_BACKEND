@@ -1,12 +1,14 @@
 import OpenAI from "openai";
 import { env } from "../../../config/env.js";
-import { getOpenAiClient } from "../../../controllers/OpenAI/client.js";
+import { createChatCompletion, getOpenAiClient } from "../../../controllers/OpenAI/client.js";
 import { getCachedResearch, setCachedResearch } from "../../../services/queue/cache.service.js";
 import { fetchCompanySite, isBlockedAddress } from "../providers/website.provider.js";
 import { findOfficialWebsite, findReferencePage } from "../providers/wikipedia.provider.js";
 import { mergeTechnologies } from "../providers/techDetection.provider.js";
 import { fetchHiringSignals } from "../providers/hiring.provider.js";
 import { searchCompanyEvents } from "../providers/webSearch.provider.js";
+import { tavilyProvider } from "../providers/tavily.provider.js";
+import { tavilyResearchService } from "./tavilyResearch.service.js";
 import { extractVerifiedFacts } from "./extraction.service.js";
 
 function getResearchOpenAiClient() {
@@ -69,7 +71,6 @@ export function isUsableResearchProfile(research) {
 const GROUNDED_QUALITY = new Set(["HIGH_CONFIDENCE", "ACCEPTABLE", "PARTIAL_RESEARCH"]);
 const UNGROUNDED_SOURCES = new Set(["openai_company_lookup", "lead_record", "openai_key_missing"]);
 
-// Only website-sourced research may be stated to a prospect as fact; model recall is never evidence.
 export function isGroundedResearch(research) {
     if (!isUsableResearchProfile(research)) return false;
     if (UNGROUNDED_SOURCES.has(research.source)) return false;
@@ -248,8 +249,11 @@ async function lookupCompanyWithOpenAi(context) {
             qualityReasons: ["OPENAI_KEY_MISSING"],
         });
     }
-    const response = await client.chat.completions.create({
-        model: process.env.ASE_RESEARCH_MODEL || "gpt-4o-mini",
+    const response = await createChatCompletion(client, {
+        role: "research",
+        reasoningEffort: "medium",
+        temperature: 0.2,
+        responseFormat: { type: "json_object" },
         messages: [
             {
                 role: "system",
@@ -273,8 +277,6 @@ Return JSON:
 }`,
             },
         ],
-        response_format: { type: "json_object" },
-        temperature: 0.2,
     });
     const parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
     const industry = String(parsed.industry || context.industryHint || "").trim();
@@ -311,8 +313,11 @@ async function summarizeSiteWithOpenAi(context) {
         page.headings?.length && `Headings: ${page.headings.join(" | ")}`,
         page.excerpt && `Text: ${page.excerpt}`,
     ].filter(Boolean).join("\n")).join("\n\n").slice(0, 6000);
-    const response = await client.chat.completions.create({
-        model: process.env.ASE_RESEARCH_MODEL || "gpt-4o-mini",
+    const response = await createChatCompletion(client, {
+        role: "research",
+        reasoningEffort: "medium",
+        temperature: 0.2,
+        responseFormat: { type: "json_object" },
         messages: [
             {
                 role: "system",
@@ -323,8 +328,6 @@ async function summarizeSiteWithOpenAi(context) {
                 content: `Company: ${context.effectiveCompany}\n\nWebsite text:\n${corpus}\n\nReturn JSON: {"summary": "1-2 sentences on what the company does", "industry": "", "coreServices": "", "targetAudience": ""}`,
             },
         ],
-        response_format: { type: "json_object" },
-        temperature: 0,
     });
     const parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
     const pick = (value) => String(value || "").trim().slice(0, 400);
@@ -348,7 +351,6 @@ export function companyCoreTokens(company) {
     return core.length ? core : words.filter((word) => word.length >= 2);
 }
 
-// The fetched homepage must name the brand in its title, site name, top heading, or host.
 export function siteMatchesCompany(company, home, domain = "") {
     const [brand] = companyCoreTokens(company);
     if (!brand) return false;
@@ -364,10 +366,11 @@ export function siteMatchesCompany(company, home, domain = "") {
 async function suggestDomainsWithOpenAi(context) {
     const client = getResearchOpenAiClient();
     if (!client) return [];
-    const response = await client.chat.completions.create({
-        model: process.env.ASE_RESEARCH_MODEL || "gpt-4o-mini",
+    const response = await createChatCompletion(client, {
+        role: "research",
+        reasoningEffort: "low",
         temperature: 0,
-        response_format: { type: "json_object" },
+        responseFormat: { type: "json_object" },
         messages: [
             {
                 role: "system",
@@ -383,8 +386,6 @@ async function suggestDomainsWithOpenAi(context) {
     return (Array.isArray(parsed.domains) ? parsed.domains : []).map(String).slice(0, 3);
 }
 
-// Used when the lead's email is a personal mailbox: find the company's site from its name,
-// and accept a candidate only after fetching it and seeing the brand on the page.
 export async function discoverCompanyWebsite(context) {
     const company = context.effectiveCompany;
     if (!company || company === "Unknown organization" || process.env.ASE_RESEARCH_FETCH_SITE === "false") return null;
@@ -405,7 +406,7 @@ export async function discoverCompanyWebsite(context) {
             acceptHome: (home) => siteMatchesCompany(company, home, candidate.domain),
         }).catch(() => []);
         if (pages.length) return { ...candidate, pages };
-        // Wikidata's official-site claim is itself a source, so keep it even if the site blocks our fetcher.
+
         if (candidate.method === "discovered_wikidata_official_site") return { ...candidate, pages: [], siteUnreachable: true };
     }
     return null;
@@ -502,6 +503,22 @@ async function researchGrounded(context) {
 }
 
 async function researchUncached(context) {
+    if (tavilyProvider.isTavilyConfigured() && context.effectiveCompany && context.effectiveCompany !== "Unknown organization") {
+        try {
+            const tavilyResult = await tavilyResearchService.runTavilyCompanyResearch({
+                company: context.effectiveCompany,
+                domain: context.effectiveDomain || "",
+            });
+            if (tavilyResult.ok && tavilyResult.profile) {
+                if (!context.effectiveDomain && tavilyResult.profile.domain) {
+                    context.effectiveDomain = tavilyResult.profile.domain;
+                }
+                return tavilyResult.profile;
+            }
+        } catch (error) {
+            console.warn("[CompanyResearch] Tavily research fallback:", error.message);
+        }
+    }
     if (!context.effectiveDomain) {
         const found = await discoverCompanyWebsite(context).catch((error) => {
             console.warn("[CompanyResearch] Website discovery failed:", error.message);

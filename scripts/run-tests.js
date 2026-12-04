@@ -1,6 +1,3 @@
-// Usage: node scripts/run-tests.js [unit|live|all] [file-filter]
-// Live tests talk to the configured MySQL/HTTP stack; each runs in its own process with a hard timeout
-// so one hung connection cannot stall the whole suite.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,8 +24,6 @@ if ((mode === "unit" || mode === "all") && unit.length) {
     failed ||= run.status !== 0;
 }
 
-// A running API/worker with real Plivo credentials shares the DB and its scheduler sweep can claim a
-// test lead's due step first and place a real call.
 async function apiServerRunning() {
     const port = Number(process.env.PORT || 3001);
     try {

@@ -44,13 +44,13 @@ function minutesBetween(a, b) {
     return Math.round((new Date(b).getTime() - new Date(a).getTime()) / 60000);
 }
 
-test("defaults match the brief: 1 retry after 2h, busy 4h, email 30m, manual approval", () => {
+test("defaults match the brief: 1 retry after 2h, busy 4h, email 30m, auto approval", () => {
     assert.equal(settings.firstAction, "CALL");
     assert.equal(settings.maxInitialCallAttempts, 2);
     assert.equal(settings.retryIntervalMinutes, 120);
     assert.equal(settings.busyRetryIntervalMinutes, 240);
     assert.equal(settings.emailAfterRetryDelayMinutes, 30);
-    assert.equal(settings.emailApprovalMode, "MANUAL");
+    assert.equal(settings.emailApprovalMode, "AUTO");
     assert.deepEqual(settings.followUpSteps.map((s) => s.day), [3, 5, 8, 12, 17]);
 });
 
@@ -158,17 +158,15 @@ test("voicemail follows the campaign voicemail policy", () => {
     assert.equal(reviewed.newSteps[0].action, "HUMAN_REVIEW");
 });
 
-test("answered calls never enter the missed-call email path", () => {
-    const answered = [
+test("terminal answered outcomes cancel open steps without scheduling outreach", () => {
+    const terminal = [
         CALL_RESULT.INTERESTED,
         CALL_RESULT.MEETING_REQUESTED,
         CALL_RESULT.CALLBACK_REQUESTED,
-        CALL_RESULT.NEEDS_INFORMATION,
-        CALL_RESULT.FOLLOW_UP_REQUIRED,
         CALL_RESULT.NOT_INTERESTED,
         CALL_RESULT.OPT_OUT,
     ];
-    for (const result of answered) {
+    for (const result of terminal) {
         for (const stepKey of ["call:1", "call:2", "day5_call"]) {
             const plan = decideAfterCall({ settings, step: { step_key: stepKey }, enrollment: enrollment(), result, now: MONDAY_11_IST, timezone: TZ, channels });
             assert.equal(plan.newSteps.some((s) => s.action === "EMAIL"), false, `${result} on ${stepKey}`);
@@ -176,6 +174,35 @@ test("answered calls never enter the missed-call email path", () => {
             assert.equal(plan.cancelOpen, true, `${result} on ${stepKey}`);
         }
     }
+});
+
+test("answered follow-up-required continues cadence automatically (usually next email)", () => {
+    const afterFirst = decideAfterCall({
+        settings,
+        step: { step_key: "call:1" },
+        enrollment: enrollment({ call_attempts: 1 }),
+        result: CALL_RESULT.FOLLOW_UP_REQUIRED,
+        now: MONDAY_11_IST,
+        timezone: TZ,
+        channels,
+    });
+    assert.equal(afterFirst.status, ENROLLMENT_STATUS.ACTIVE);
+    assert.equal(afterFirst.cancelOpen, true);
+    assert.equal(afterFirst.newSteps[0].stepKey, "day3_email");
+    assert.equal(afterFirst.newSteps[0].action, "EMAIL");
+    assert.equal(afterFirst.newSteps.some((s) => s.action === "HUMAN_REVIEW"), false);
+
+    const afterDay5 = decideAfterCall({
+        settings,
+        step: { step_key: "day5_call" },
+        enrollment: enrollment({ call_attempts: 3 }),
+        result: CALL_RESULT.NEEDS_INFORMATION,
+        now: MONDAY_11_IST,
+        timezone: TZ,
+        channels,
+    });
+    assert.equal(afterDay5.status, ENROLLMENT_STATUS.ACTIVE);
+    assert.equal(afterDay5.newSteps[0].stepKey, "day8_email");
 });
 
 test("interested hands off, callback pauses, not-interested and opt-out stop", () => {

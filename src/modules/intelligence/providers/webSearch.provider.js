@@ -20,7 +20,7 @@ export function webSearchConfig() {
     };
 }
 
-// Shared across API and worker processes through Redis; falls back to a per-process counter.
+
 export async function reserveDailySearch(limit, now = new Date()) {
     if (limit <= 0) return false;
     const day = now.toISOString().slice(0, 10);
@@ -31,7 +31,7 @@ export async function reserveDailySearch(limit, now = new Date()) {
             const count = await redis.incr(key);
             if (count === 1) await redis.expire(key, 2 * 24 * 60 * 60);
             return count <= limit;
-        } catch {}
+        } catch { }
     }
     if (memoryCounter.day !== day) memoryCounter = { day, count: 0 };
     memoryCounter.count += 1;
@@ -83,8 +83,6 @@ export function parseSearchJson(text) {
         return { events: salvageObjects(raw.slice(raw.indexOf("[", start) + 1)) };
     }
 }
-
-// Recovers the complete objects of a JSON array whose tail was cut off mid-response.
 function salvageObjects(text) {
     const objects = [];
     let depth = 0;
@@ -108,7 +106,7 @@ function salvageObjects(text) {
             if (depth === 0) {
                 try {
                     objects.push(JSON.parse(text.slice(begin, i + 1)));
-                } catch {}
+                } catch { }
             }
         } else if (ch === "]" && depth === 0) break;
     }
@@ -119,8 +117,6 @@ function hasWord(body, word) {
     const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`).test(body);
 }
-
-// Numbers and proper nouns in the model's sentence must also be printed on the page, so the summary cannot add details the quote lacks.
 export function unsupportedDetails(text, body) {
     const numbers = normalizeForMatch(text).match(/\d+/g) || [];
     const names = (String(text || "").match(/\b[A-Z][\w’'&.-]*[A-Za-z0-9]/g) || [])
@@ -134,8 +130,6 @@ function latinShare(raw) {
     if (!letters) return 0;
     return normalizeForMatch(raw).replace(/\s+/g, "").length / letters.length;
 }
-
-// A search result becomes a fact only when our own fetch of the cited page contains the quote and names the company.
 export function verifyEvent(event, page, { names, now = Date.now(), lookbackDays = 365 }) {
     const text = String(event?.text || "").replace(/\s+/g, " ").trim().slice(0, 220);
     const category = CATEGORIES.has(String(event?.category || "").toLowerCase()) ? String(event.category).toLowerCase() : "news";
@@ -233,7 +227,7 @@ export async function searchCompanyEvents(client, { company, domain }, options =
         .filter((event) => event.url)
         .slice(0, MAX_EVENTS);
     if (!events.length) {
-        console.warn(`[WebSearch] No usable events for ${domain}: ${String(response.output_text || "").replace(/\s+/g, " ").slice(0, 160)}`);
+        console.warn('[WebSearch] No usable events for ' + domain + ': ' + String(response.output_text || "").replace(/\s+/g, " ").slice(0, 160));
     }
 
     const fetchPage = options.fetchPage || fetchCitedPage;
@@ -265,3 +259,6 @@ export async function searchCompanyEvents(client, { company, domain }, options =
         searchedAt: new Date().toISOString(),
     };
 }
+
+export { parseEventDate, citationUrls, runSearch, mapLimit };
+

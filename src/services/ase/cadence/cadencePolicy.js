@@ -297,7 +297,7 @@ export function planFirstStep({ settings, now = new Date(), timezone = FALLBACK_
     return {
         stepKey,
         action,
-        purpose: action === CADENCE_ACTIONS.CALL ? STEP_PURPOSE.FIRST_CALL : STEP_PURPOSE.VALUE_EMAIL,
+        purpose: action === CADENCE_ACTIONS.CALL ? STEP_PURPOSE.FIRST_CALL : STEP_PURPOSE.FIRST_TOUCH_EMAIL,
         dueAt: immediate && insideNow ? new Date(now) : stepDue(now, action, settings, timezone),
         outsideWindow: !insideNow,
         decidedBy: immediate ? DECIDED_BY.USER : DECIDED_BY.POLICY,
@@ -400,22 +400,19 @@ export function decideAfterCall({ settings, step, enrollment, result, now = new 
         case CALL_RESULT.OPT_OUT:
             return { ...base, status: ENROLLMENT_STATUS.STOPPED, stage: "OPTED_OUT", cancelOpen: true, flags: { optedOut: true }, reason: "Prospect opted out" };
         case CALL_RESULT.NEEDS_INFORMATION:
-        case CALL_RESULT.FOLLOW_UP_REQUIRED:
+        case CALL_RESULT.FOLLOW_UP_REQUIRED: {
+
+            const plan = nextOrComplete({ settings, enrollment, afterKey, now, timezone, channels });
             return {
                 ...base,
-                status: ENROLLMENT_STATUS.NEEDS_REVIEW,
-                stage: "ANSWERED_REVIEW",
+                ...plan,
+                status: plan.status || ENROLLMENT_STATUS.ACTIVE,
                 cancelOpen: true,
-                newSteps: [{
-                    stepKey: `review:answered_${step?.id || step?.step_key}`,
-                    action: CADENCE_ACTIONS.HUMAN_REVIEW,
-                    purpose: STEP_PURPOSE.REVIEW,
-                    dueAt: new Date(now),
-                    decidedBy: DECIDED_BY.RULE,
-                    reason: `Call answered (${result}); a human decides the next step`,
-                }],
-                reason: `Call answered with ${result}`,
+                decidedBy: DECIDED_BY.ML,
+                reason: plan.reason
+                    || `Call answered (${result}); conversation recorded and cadence continues automatically`,
             };
+        }
         case CALL_RESULT.INVALID_NUMBER:
         case CALL_RESULT.FAILED: {
             const flags = result === CALL_RESULT.INVALID_NUMBER ? { invalidPhone: true } : { lastCallFailed: true };
@@ -534,6 +531,9 @@ export function precheckStep({ step, enrollment, lead, settings, now = new Date(
     if (action === CADENCE_ACTIONS.EMAIL) {
         if (flags.emailUndeliverable) return { proceed: false, verdict: "SKIP", reason: "Email address is undeliverable" };
         if (Number(enrollment.email_attempts || 0) >= settings.maxTotalEmails) return { proceed: false, verdict: "SKIP", reason: "Email limit reached" };
+        if (settings.emailWindow && !isInsideWindow(now, settings.emailWindow, timezone)) {
+            return { proceed: false, verdict: "RESCHEDULE", reason: "Outside email sending window", dueAt: alignToWindow(now, settings.emailWindow, timezone) };
+        }
     }
     return { proceed: true };
 }

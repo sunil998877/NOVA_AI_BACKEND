@@ -107,15 +107,36 @@ export const AseApproval = {
                 next_action: row.lead_next_action || null,
                 next_action_time: row.lead_next_action_time || null,
             };
+            const riskPayload = approval.payload || {};
             approval.draft = email
                 ? {
-                      subject: email.subject || null,
-                      preview: String(email.text || "").slice(0, 280),
+                      subject: email.subject || riskPayload.subject || null,
+                      preview: String(email.text || riskPayload.preview || "").slice(0, 280),
                       generation_status: email.generation_status || null,
-                      quality_score: email.quality_score ?? null,
-                      approvalStatus: email.approvalStatus || null,
+                      quality_score: email.quality_score ?? riskPayload.quality_score ?? null,
+                      quality_band: email.quality_band || null,
+                      research_confidence: riskPayload.research_confidence ?? null,
+                      approvalStatus: email.approvalStatus || riskPayload.approval_decision || null,
+                      validation_warnings: email.validation_warnings || riskPayload.reasons || null,
                   }
-                : null;
+                : (riskPayload.subject
+                    ? {
+                          subject: riskPayload.subject,
+                          preview: String(riskPayload.preview || "").slice(0, 280),
+                          quality_score: riskPayload.quality_score ?? null,
+                          research_confidence: riskPayload.research_confidence ?? null,
+                          approvalStatus: riskPayload.approval_decision || null,
+                          validation_warnings: riskPayload.reasons || null,
+                      }
+                    : null);
+            approval.risk = {
+                score: riskPayload.risk_score ?? null,
+                tier: riskPayload.risk_tier ?? null,
+                label: riskPayload.approval_label ?? null,
+                reason: riskPayload.approval_reason ?? null,
+                decision: riskPayload.decision ?? riskPayload.approval_decision ?? null,
+                compliance_passed: riskPayload.compliance_passed ?? null,
+            };
             delete approval.lead_metadata;
             return approval;
         }).filter(Boolean);
@@ -199,5 +220,33 @@ export const AseApproval = {
             [new Date(), JSON.stringify({ reason }), Number(orgId), Number(leadId)]
         );
         return Number(result?.affectedRows || 0);
+    },
+
+    async recordTerminalDecision({
+        organization_id,
+        lead_id,
+        action_type,
+        status,
+        payload = null,
+        reviewedBy = null,
+    }) {
+        const next = String(status || "").toUpperCase();
+        if (![APPROVAL_STATUSES.AUTO_APPROVED, APPROVAL_STATUSES.BLOCKED, APPROVAL_STATUSES.APPROVED].includes(next)) {
+            throw new Error(`Invalid terminal approval status: ${status}`);
+        }
+        const result = await execute(
+            `INSERT INTO ${table} (organization_id, lead_id, action_type, status, payload, reviewed_by, reviewed_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [
+                Number(organization_id),
+                Number(lead_id),
+                String(action_type).toUpperCase(),
+                next,
+                payload ? JSON.stringify(payload) : null,
+                reviewedBy ? Number(reviewedBy) : null,
+                new Date(),
+            ]
+        );
+        return this.findById(organization_id, result.insertId);
     },
 };

@@ -14,7 +14,6 @@ export const createContact = asyncHandler(async (req, res) => {
     if (!emailRegex.test(String(email).trim())) {
         return res.status(400).json({ error: "Invalid email format" });
     }
-    
 
     const normalizedEmail = String(email).trim().toLowerCase();
     const contact = await Contact.upsert({

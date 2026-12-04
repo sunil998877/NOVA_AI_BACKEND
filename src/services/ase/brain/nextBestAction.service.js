@@ -26,7 +26,6 @@ export const nextBestActionService = {
         const untouched = emailAttempts === 0 && voiceAttempts === 0;
         const canCallFirst = candidateActions.includes("CALL") && features.voiceConsentAllowed;
 
-        // Cadence policy: first touch is a call when the lead can be dialed. Email waits for a miss.
         let baselineAction = untouched && canCallFirst
             ? "CALL"
             : (candidateActions.includes("EMAIL") && emailAttempts === 0 ? "EMAIL" : candidateActions[0]);

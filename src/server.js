@@ -20,7 +20,6 @@ import { startQueueWorkers, stopQueueWorkers } from "./workers/queue.worker.js";
 import { closeQueues } from "./services/queue/queue.registry.js";
 import { jobQueue } from "./services/ase/jobQueue.service.js";
 
-
 const startServer = () => {
     enforceJwtConfigOrExit("API");
     const httpServer = http.createServer(app);
@@ -50,14 +49,14 @@ const startServer = () => {
         stopMlService();
         emailReplyListener.stop();
         followUpScheduler.stop();
-        await jobQueue.close().catch(() => {});
-        await stopQueueWorkers().catch(() => {});
-        await closeQueues().catch(() => {});
+        await jobQueue.close().catch(() => { });
+        await stopQueueWorkers().catch(() => { });
+        await closeQueues().catch(() => { });
         process.exit(0);
     };
     process.on("SIGINT", shutdown);
     process.on("SIGTERM", shutdown);
-    
+
     process.on("unhandledRejection", (reason) => {
         console.error("Unhandled Rejection:", reason?.message || reason);
     });

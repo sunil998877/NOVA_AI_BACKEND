@@ -1,5 +1,3 @@
-
-
 class PresenceManager {
     constructor() {
         this.userSockets = new Map();

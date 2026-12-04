@@ -56,7 +56,7 @@ export const decisionAuditService = {
             const normalizedProbabilities = normalizeProbabilities(prediction?.probabilities);
 
             const recent = await query(
-                `SELECT id, payload, created_at FROM lead_events 
+                `SELECT id, payload, created_at FROM lead_events
                  WHERE organization_id = ? AND lead_id = ? AND event_type = 'DECISION_EVALUATED'
                  ORDER BY created_at DESC LIMIT 1`,
                 [orgId, leadId]

@@ -159,19 +159,25 @@ export const SenderAccount = {
         }
     },
 
-    async selectNextAvailableSender(orgId = 1) {
-        const rows = await query(
-            `SELECT ${columns} FROM ${table}
-             WHERE organization_id = ? AND status = 'active'
-             ORDER BY current_day_sends ASC, last_used_at ASC, id ASC`,
-            [Number(orgId)]
-        );
-
-        for (const row of rows) {
-            const acc = mapRow(row);
-            await this.resetLimitsIfNeeded(acc);
-            if (acc.current_day_sends < acc.daily_limit && acc.current_hour_sends < acc.hourly_limit) {
-                return acc;
+    async selectNextAvailableSender(orgId = 1, { userId = null, priority = "user_then_org" } = {}) {
+        const scopes = priority === "org_then_user" ? ["organization", "user"] : ["user", "organization"];
+        for (const scope of scopes) {
+            if (scope === "user" && !userId) continue;
+            let sql = `SELECT ${columns} FROM ${table}
+             WHERE organization_id = ? AND scope = ? AND status = 'active'`;
+            const params = [Number(orgId), scope];
+            if (scope === "user") {
+                sql += " AND user_id = ?";
+                params.push(Number(userId));
+            }
+            sql += " ORDER BY is_default DESC, current_day_sends ASC, last_used_at ASC, id ASC";
+            const rows = await query(sql, params);
+            for (const row of rows) {
+                const acc = mapRow(row);
+                await this.resetLimitsIfNeeded(acc);
+                if (acc.current_day_sends < acc.daily_limit && acc.current_hour_sends < acc.hourly_limit) {
+                    return acc;
+                }
             }
         }
 
@@ -251,6 +257,7 @@ export const SenderAccount = {
 
     getDefaultFallbackSender() {
         if (!env.smtp.host || !env.smtp.user) return null;
+        const portNum = Number(env.smtp.port || 587);
         return {
             id: 0,
             organization_id: 1,
@@ -258,10 +265,10 @@ export const SenderAccount = {
             email: env.smtp.user,
             reply_to: env.smtp.user,
             host: env.smtp.host,
-            port: env.smtp.port || 587,
+            port: portNum,
             username: env.smtp.user,
             password_encrypted: encryptSecret(env.smtp.pass),
-            secure: env.smtp.port === 465,
+            secure: portNum === 465,
             daily_limit: 500,
             hourly_limit: 100,
             current_day_sends: 0,

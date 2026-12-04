@@ -263,6 +263,29 @@ export const Callback = {
         return Number(result?.affectedRows || 0);
     },
 
+    async cancelAllOpen(orgId, reason = "Cleared from callback queue") {
+        const note = ` | ${String(reason || "Cleared from callback queue").slice(0, 180)}`;
+        const openRows = await query(
+            `SELECT DISTINCT lead_id FROM ${table}
+             WHERE organization_id = ?
+               AND status NOT IN ('COMPLETED', 'CANCELLED', 'CANCELED')
+               AND lead_id IS NOT NULL`,
+            [Number(orgId)]
+        );
+        const result = await execute(
+            `UPDATE ${table}
+             SET status = 'CANCELLED',
+                 notes = CONCAT(IFNULL(notes, ''), ?)
+             WHERE organization_id = ?
+               AND status NOT IN ('COMPLETED', 'CANCELLED', 'CANCELED')`,
+            [note, Number(orgId)]
+        );
+        return {
+            cleared: Number(result?.affectedRows || 0),
+            leadIds: (openRows || []).map((row) => Number(row.lead_id)).filter(Boolean),
+        };
+    },
+
     async countOpenByRep(orgId) {
         const rows = await query(
             `SELECT assigned_rep_id, COUNT(*) AS total FROM ${table}
@@ -281,7 +304,7 @@ export const Callback = {
 
     async countStats(orgId) {
         const rows = await query(
-            `SELECT 
+            `SELECT
                 COUNT(*) as total,
                 SUM(CASE WHEN status IN ('OPEN', 'SCHEDULED', 'DUE', 'REQUESTED') AND due_at >= NOW() THEN 1 ELSE 0 END) as open_count,
                 SUM(CASE WHEN status NOT IN ('COMPLETED', 'CANCELLED', 'CANCELED') AND due_at < NOW() THEN 1 ELSE 0 END) as overdue_count,

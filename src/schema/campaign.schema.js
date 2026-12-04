@@ -1,7 +1,7 @@
 export const campaignSchema = {
     table: "campaigns",
     columns:
-        "id, title, sender_name, sender_email, workMail, followups, camp_status, scheduledDate, status, subject, body, total_recipients, sent_count, failed_count, min_delay_seconds, max_delay_seconds, max_concurrency, sending_window_start, sending_window_end, sending_days, timezone, daily_cap, hourly_cap, sender_account_id, user_id, createdAt, updatedAt",
+        "id, title, sender_name, sender_email, workMail, followups, camp_status, scheduledDate, status, subject, body, total_recipients, sent_count, failed_count, min_delay_seconds, max_delay_seconds, max_concurrency, sending_window_start, sending_window_end, sending_days, timezone, daily_cap, hourly_cap, sender_account_id, allow_mailbox_rotation, organization_id, user_id, createdAt, updatedAt",
     updatable: [
         "title",
         "sender_name",
@@ -26,6 +26,8 @@ export const campaignSchema = {
         "daily_cap",
         "hourly_cap",
         "sender_account_id",
+        "allow_mailbox_rotation",
+        "organization_id",
     ],
     createTable: `CREATE TABLE IF NOT EXISTS campaigns (
         id INT AUTO_INCREMENT PRIMARY KEY,
@@ -52,6 +54,8 @@ export const campaignSchema = {
         daily_cap INT NOT NULL DEFAULT 500,
         hourly_cap INT NOT NULL DEFAULT 100,
         sender_account_id INT NULL,
+        allow_mailbox_rotation TINYINT(1) NOT NULL DEFAULT 0,
+        organization_id INT NOT NULL DEFAULT 1,
         user_id INT NOT NULL,
         createdAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updatedAt TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
