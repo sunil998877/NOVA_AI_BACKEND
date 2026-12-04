@@ -377,3 +377,35 @@ test("emailReplyListener builds IMAP configs for active user SMTP and OAuth2 acc
     const disconnectedCfg = await emailReplyListener.buildImapConfigFromAccount({ ...smtpAcc, status: "disconnected" });
     assert.equal(disconnectedCfg, null);
 });
+
+test("emailReplyListener groups shared mailboxes across organizations so no org is skipped", async () => {
+    const { emailReplyListener } = await import("../services/ase/emailReplyListener.service.js");
+    const origGetConfig = emailReplyListener.getConfig;
+    const origListMailboxes = emailReplyListener.listActiveAccountMailboxes;
+    const origPollSingle = emailReplyListener.pollSingleMailbox;
+    const origRunning = emailReplyListener.isRunning;
+
+    const polled = [];
+    emailReplyListener.isRunning = true;
+    emailReplyListener.getConfig = () => ({ enabled: false });
+    emailReplyListener.listActiveAccountMailboxes = async () => [
+        { host: "imap.gmail.com", port: 993, secure: true, user: "mortal73150@gmail.com", organizationId: 3, senderAccountId: 5, isAccount: true },
+        { host: "imap.gmail.com", port: 993, secure: true, user: "mortal73150@gmail.com", organizationId: 5, senderAccountId: 13, isAccount: true },
+    ];
+    emailReplyListener.pollSingleMailbox = async (cfg) => {
+        polled.push(cfg);
+        return { success: true, processedCount: 0 };
+    };
+
+    try {
+        const res = await emailReplyListener.pollInbox();
+        assert.equal(res.success, true);
+        assert.equal(polled.length, 1);
+        assert.deepEqual(polled[0].organizationIds, [3, 5]);
+    } finally {
+        emailReplyListener.getConfig = origGetConfig;
+        emailReplyListener.listActiveAccountMailboxes = origListMailboxes;
+        emailReplyListener.pollSingleMailbox = origPollSingle;
+        emailReplyListener.isRunning = origRunning;
+    }
+});
