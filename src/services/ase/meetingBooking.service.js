@@ -6,7 +6,7 @@ import { MEETING_STATUSES } from "../../schema/sales-meeting.schema.js";
 import { env } from "../../config/env.js";
 import { getIo } from "../../socket/socketServer.js";
 import { CalendarError, deterministicEventId, getCalendarProvider } from "../calendar/calendarProvider.service.js";
-import { isValidTimezone, zonedToUtc } from "./cadence/cadenceTime.js";
+import { addDaysToDate, isValidTimezone, zonedParts, zonedToUtc } from "./cadence/cadenceTime.js";
 import { HANDOFF_STATUSES, setHandoffStatus } from "./handoffStatus.service.js";
 import { followUpEngine } from "../followup/followUpEngine.service.js";
 
@@ -24,6 +24,75 @@ export class MeetingError extends Error {
         this.code = code;
         this.httpStatus = httpStatus;
         this.details = details;
+    }
+}
+
+export function extractMeetingSlotFromText(text, timezone = "Asia/Kolkata", { now = new Date() } = {}) {
+    const clean = String(text || "").trim();
+    if (!clean) return null;
+    const tz = isValidTimezone(timezone) ? timezone : "Asia/Kolkata";
+
+    const isoMatch = clean.match(/\b(\d{4}-\d{2}-\d{2})[T\s]+(\d{1,2}):(\d{2})\b/);
+    if (isoMatch) {
+        const [, dateStr, hStr, mStr] = isoMatch;
+        const preferredStart = `${dateStr}T${String(Number(hStr)).padStart(2, "0")}:${mStr}`;
+        try {
+            parseMeetingStart(preferredStart, tz, { now: now.getTime() });
+            return { preferredStart, timezone: tz };
+        } catch {
+            return null;
+        }
+    }
+
+    const timeMatch = clean.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i);
+    if (!timeMatch) return null;
+
+    let hour = Number(timeMatch[1]);
+    const minute = Number(timeMatch[2] || 0);
+    const meridiem = timeMatch[3].toLowerCase();
+    if (meridiem === "pm" && hour < 12) hour += 12;
+    if (meridiem === "am" && hour === 12) hour = 0;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+
+    const lower = clean.toLowerCase();
+    let dayOffset = null;
+    if (/\btomorrow\b/.test(lower)) {
+        dayOffset = 1;
+    } else if (/\btoday\b/.test(lower)) {
+        dayOffset = 0;
+    } else {
+        const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+        const matchedDay = weekdays.findIndex((d) => new RegExp(`\\b${d}\\b`, "i").test(lower));
+        if (matchedDay !== -1) {
+            const currentWd = zonedParts(now, tz).weekday;
+            dayOffset = (matchedDay - currentWd + 7) % 7 || 7;
+        }
+    }
+    if (dayOffset === null) return null;
+
+    const target = addDaysToDate(now, dayOffset);
+    const parts = zonedParts(target, tz);
+    const preferredStart = `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+    try {
+        parseMeetingStart(preferredStart, tz, { now: now.getTime() });
+        return { preferredStart, timezone: tz };
+    } catch {
+        return null;
+    }
+}
+
+export async function tryAutoBookMeeting(orgId, meeting, { provider = null } = {}) {
+    if (!meeting?.id || !meeting.preferred_start || !meeting.timezone) {
+        return { booked: false, skipped: "MISSING_DATE_TIME", meeting };
+    }
+    const cal = provider || getCalendarProvider();
+    if (!cal?.configured) {
+        return { booked: false, skipped: "CALENDAR_NOT_CONFIGURED", meeting };
+    }
+    try {
+        return await bookMeeting(orgId, meeting.id, { provider: cal });
+    } catch (err) {
+        return { booked: false, error: err.message, code: err.code || "AUTO_BOOK_FAILED", meeting };
     }
 }
 

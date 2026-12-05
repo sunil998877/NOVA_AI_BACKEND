@@ -240,13 +240,23 @@ const INTEREST_INTENTS = new Set([REPLY_INTENTS.INTERESTED, REPLY_INTENTS.PRICIN
 async function applyReplyHandoff(lead, orgId, inbound, classification) {
     try {
         if (classification.intent === REPLY_INTENTS.MEETING_REQUEST) {
-            const { requestMeeting } = await import("./meetingBooking.service.js");
+            const { extractMeetingSlotFromText, requestMeeting, tryAutoBookMeeting } = await import("./meetingBooking.service.js");
+            const { resolveLeadTimezone } = await import("./cadence/cadencePolicy.js");
             const snippet = String(inbound.body_text || "").replace(/\s+/g, " ").trim().slice(0, 300);
+            const timezone = resolveLeadTimezone(lead, null);
+            const slot = extractMeetingSlotFromText(inbound.body_text || "", timezone);
             const { meeting } = await requestMeeting(orgId, lead.id, {
                 source: "EMAIL",
                 sourceRef: `inbound_${inbound.id}`,
                 preferredText: snippet ? `Prospect email: "${snippet}"` : "Prospect asked for a meeting by email",
+                preferredStart: slot?.preferredStart || null,
+                timezone: slot?.timezone || null,
             });
+            const mode = await getOperatingMode(orgId).catch(() => null);
+            if (mode === OPERATING_MODES.FULLY_AUTOMATED && meeting?.preferred_start && !isTestRun()) {
+                const booked = await tryAutoBookMeeting(orgId, meeting);
+                return booked?.meeting || meeting;
+            }
             return meeting;
         }
         const { HANDOFF_STATUSES, setHandoffStatus } = await import("./handoffStatus.service.js");

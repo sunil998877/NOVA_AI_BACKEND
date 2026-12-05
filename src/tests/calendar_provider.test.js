@@ -1,7 +1,7 @@
 import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import { createGoogleCalendarProvider, deterministicEventId, getCalendarProvider } from "../services/calendar/calendarProvider.service.js";
-import { parseMeetingStart } from "../services/ase/meetingBooking.service.js";
+import { extractMeetingSlotFromText, parseMeetingStart, tryAutoBookMeeting } from "../services/ase/meetingBooking.service.js";
 import { shouldApplyHandoffStatus, HANDOFF_STATUSES as H } from "../services/ase/handoffStatus.service.js";
 
 const auth = { getAccessToken: async () => ({ token: "test-token" }) };
@@ -97,5 +97,29 @@ describe("meeting time and handoff status rules", () => {
         assert.equal(shouldApplyHandoffStatus(H.MEETING_REQUESTED, H.CALLBACK_PENDING), false);
         assert.equal(shouldApplyHandoffStatus(H.MEETING_CANCELLED, H.INTERESTED), true);
         assert.equal(shouldApplyHandoffStatus(H.MEETING_BOOKED, H.MEETING_CANCELLED, { authoritative: true }), true);
+    });
+
+    test("extractMeetingSlotFromText parses tomorrow, weekday, and ISO meeting times", () => {
+        const now = new Date("2026-12-04T06:00:00.000Z"); // Friday 11:30 IST
+        const tomorrow = extractMeetingSlotFromText("Sure, let's meet tomorrow at 3:30 pm", "Asia/Kolkata", { now });
+        assert.deepEqual(tomorrow, { preferredStart: "2026-12-05T15:30", timezone: "Asia/Kolkata" });
+
+        const monday = extractMeetingSlotFromText("Can we talk Monday at 11am?", "Asia/Kolkata", { now });
+        assert.deepEqual(monday, { preferredStart: "2026-12-07T11:00", timezone: "Asia/Kolkata" });
+
+        const iso = extractMeetingSlotFromText("Let's do 2026-12-10 14:00", "Asia/Kolkata", { now });
+        assert.deepEqual(iso, { preferredStart: "2026-12-10T14:00", timezone: "Asia/Kolkata" });
+
+        assert.equal(extractMeetingSlotFromText("I am interested, please share details", "Asia/Kolkata", { now }), null);
+    });
+
+    test("tryAutoBookMeeting skips cleanly when date/time or calendar provider is missing", async () => {
+        const noSlot = await tryAutoBookMeeting(1, { id: 10 }, { provider: { configured: true } });
+        assert.equal(noSlot.booked, false);
+        assert.equal(noSlot.skipped, "MISSING_DATE_TIME");
+
+        const noCal = await tryAutoBookMeeting(1, { id: 10, preferred_start: new Date(), timezone: "Asia/Kolkata" }, { provider: { configured: false } });
+        assert.equal(noCal.booked, false);
+        assert.equal(noCal.skipped, "CALENDAR_NOT_CONFIGURED");
     });
 });
