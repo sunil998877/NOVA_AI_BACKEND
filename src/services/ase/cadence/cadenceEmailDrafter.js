@@ -1,4 +1,4 @@
-import { getOpenAiClient } from "../../../controllers/OpenAI/client.js";
+import { createChatCompletion, getOpenAiClient } from "../../../controllers/OpenAI/client.js";
 import { env } from "../../../config/env.js";
 import { bodyToHtml, formatFirstName, sanitizeOutreachEmail, stripSignoff } from "../../../utils/outreachEmail.js";
 import { validateEmailDraft } from "../emailQuality.service.js";
@@ -60,21 +60,33 @@ function firstSentence(text, max = 180) {
 }
 
 function lowerFirst(text) {
-    return text ? text.charAt(0).toLowerCase() + text.slice(1) : text;
+    if (!text || /^[A-Z]{2,}/.test(text)) return text;
+    return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
 function capabilityBullets(seller = {}, brandName = "NOVA AI") {
     const fromPlaybook = [
         ...(Array.isArray(seller.features) ? seller.features : []),
         ...(Array.isArray(seller.valuePropositions) ? seller.valuePropositions : []),
-    ].filter(Boolean).slice(0, 6);
+    ]
+        .map((item) => String(item || "").trim())
+        .filter((text) => text.length >= 12 && !/^(industry|and role|open)\.?$/i.test(text))
+        .slice(0, 6);
 
-    if (fromPlaybook.length) {
-        return fromPlaybook.map((item) => {
-            const text = String(item).trim();
-            const name = text.split(/[:—-]/)[0].trim() || text;
-            return `**${name}:** ${text}${/[.!?]$/.test(text) ? "" : "."}`;
+    const formattedPlaybook = fromPlaybook
+        .filter((text) => {
+            const idx = text.indexOf(":");
+            return idx > 0 && idx < 50;
+        })
+        .map((text) => {
+            const idx = text.indexOf(":");
+            const name = text.slice(0, idx).trim();
+            const rest = text.slice(idx + 1).trim();
+            return `**${name}:** ${rest}${/[.!?]$/.test(rest) ? "" : "."}`;
         });
+
+    if (formattedPlaybook.length >= 3) {
+        return formattedPlaybook;
     }
 
     return NOVA_CAPABILITIES.slice(0, 6).map((cap) => {
@@ -106,9 +118,11 @@ export function buildCadenceTemplate({
     const value = Array.isArray(seller.valuePropositions) ? seller.valuePropositions[0] : "";
     const pain = Array.isArray(seller.painPoints) ? seller.painPoints[0] : "";
     const cta = seller.preferredCta || "Would you be available for a quick 10–15 minute discussion?";
-    const researchLine = grounded && research?.industry
-        ? `I understand ${company} operates in ${research.industry}.`
-        : "";
+    const researchLine = grounded && research?.summary
+        ? firstSentence(research.summary, 140)
+        : (grounded && research?.industry
+            ? `I understand ${company} operates in ${research.industry}.`
+            : "");
     const signoff = `Best regards,\n${senderName}${brand && brand !== senderName ? `\n${brand}` : ""}`;
     const bullets = capabilityBullets(seller, brand);
 
@@ -122,9 +136,7 @@ export function buildCadenceTemplate({
         const opening = missedCallOpening(callOutcome);
         const reasonPart = campaignPurpose
             ? `regarding ${lowerFirst(String(campaignPurpose).replace(/[.!?]$/, ""))}`
-            : (value
-                ? `regarding how ${brand} helps teams with ${lowerFirst(value.replace(/[.!?]$/, ""))}`
-                : `regarding how ${brand}${offer ? ` (${offer})` : ""} can help ${company} improve its sales outreach through AI-powered prospect research, personalized email campaigns, automated follow-ups, engagement tracking, and AI voice calling`);
+            : `regarding how ${brand} can help ${company} improve its sales outreach through AI-powered prospect research, personalized email campaigns, automated follow-ups, engagement tracking, and AI voice calling`;
         body = [
             `Hi ${name},`,
             opening,
@@ -303,10 +315,11 @@ ${(previousBodies || []).map((b, i) => `#${i + 1}: ${String(b).slice(0, 400)}`).
 
 Subject under 9 words. Body under 120 words. One clear call to action.`;
 
-    const completion = await client.chat.completions.create({
-        model: process.env.ASE_EMAIL_MODEL || process.env.ASE_RESEARCH_MODEL || "gpt-4o-mini",
+    const completion = await createChatCompletion(client, {
+        role: "main",
+        model: process.env.ASE_EMAIL_MODEL || process.env.ASE_RESEARCH_MODEL || undefined,
         temperature: professional ? 0.45 : 0.3,
-        response_format: { type: "json_object" },
+        responseFormat: { type: "json_object" },
         messages: [
             { role: "system", content: system },
             { role: "user", content: user },
@@ -432,6 +445,10 @@ function finalize(email, { purpose = null, callOutcome = null, quality, research
     if (!grounded) reviewReasons.push("WEAK_RESEARCH");
     if (!quality.eligibleToSend) reviewReasons.push(...quality.issues);
     const warnings = (engineScore?.validation_warnings || []).filter((w) => w !== "SHORTER_THAN_GUIDELINE");
+    const qualityStatus = String(research?.qualityStatus || "").toUpperCase();
+    const researchConfidence = qualityStatus === "VERIFIED"
+        ? 90
+        : (qualityStatus === "ACCEPTABLE" ? 75 : (grounded ? 75 : 40));
     return {
         purpose,
         callOutcome: callOutcome || null,
@@ -440,6 +457,7 @@ function finalize(email, { purpose = null, callOutcome = null, quality, research
         html: email.html,
         generator,
         grounding: grounded ? "grounded" : "conservative",
+        research_confidence: researchConfidence,
         qualityChecks: quality,
         quality_score: engineScore?.quality_score ?? null,
         quality_band: engineScore?.quality_band ?? null,

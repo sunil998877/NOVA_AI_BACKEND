@@ -228,10 +228,25 @@ class EmailReplyListenerService {
             }
 
             const accountMailboxes = await this.listActiveAccountMailboxes();
+            const groupedMailboxes = new Map();
             for (const mailbox of accountMailboxes) {
-                if (!this.isRunning) break;
                 const key = `${mailbox.host.toLowerCase()}:${mailbox.port}:${mailbox.user.toLowerCase()}`;
                 if (seenMailboxes.has(key)) continue;
+                const existing = groupedMailboxes.get(key);
+                if (existing) {
+                    if (mailbox.organizationId && !existing.organizationIds.includes(mailbox.organizationId)) {
+                        existing.organizationIds.push(mailbox.organizationId);
+                    }
+                    continue;
+                }
+                groupedMailboxes.set(key, {
+                    ...mailbox,
+                    organizationIds: mailbox.organizationId ? [mailbox.organizationId] : [],
+                });
+            }
+            for (const mailbox of groupedMailboxes.values()) {
+                if (!this.isRunning) break;
+                const key = `${mailbox.host.toLowerCase()}:${mailbox.port}:${mailbox.user.toLowerCase()}`;
                 seenMailboxes.add(key);
                 const accRes = await this.pollSingleMailbox(mailbox);
                 totalProcessed += Number(accRes?.processedCount || 0);
@@ -355,6 +370,7 @@ class EmailReplyListenerService {
                                 references,
                                 date: parsed.date || new Date(),
                                 organizationId: config.organizationId || null,
+                                organizationIds: Array.isArray(config.organizationIds) ? config.organizationIds : null,
                                 senderAccountId: config.senderAccountId || null,
                             });
                             if (result?.processed) {
@@ -404,25 +420,48 @@ class EmailReplyListenerService {
         }
     }
 
-    async handleIncomingReply({ from, to = null, subject, body, rawText, messageId, inReplyTo = null, references = [], date = null, organizationId = null, senderAccountId = null }) {
+    async handleIncomingReply({ from, to = null, subject, body, rawText, messageId, inReplyTo = null, references = [], date = null, organizationId = null, organizationIds = null, senderAccountId = null }) {
         const cleanFrom = extractEmailAddress(from);
         if (!cleanFrom) return null;
         const parsedDate = date ? new Date(date) : null;
         const receivedAt = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate : new Date();
 
         const mailboxOrgId = Number(organizationId || process.env.IMAP_ORGANIZATION_ID || env.imap?.organizationId || 0) || null;
-        const match = await followUpEngine.matchIncomingReply({
-            from: cleanFrom,
-            to,
-            subject,
-            messageId,
-            inReplyTo,
-            references,
-            orgId: mailboxOrgId,
-        });
+        const candidateOrgIds = Array.isArray(organizationIds) && organizationIds.length
+            ? [...new Set(organizationIds.map(Number).filter((id) => Number.isFinite(id) && id > 0))]
+            : (mailboxOrgId ? [mailboxOrgId] : [null]);
+
+        let match = { lead: null, enrollment: null, ambiguous: false };
+        let matchedOrgId = mailboxOrgId;
+        let fallbackMatch = null;
+        let fallbackOrgId = mailboxOrgId;
+        for (const candidateOrgId of candidateOrgIds) {
+            const candidateMatch = await followUpEngine.matchIncomingReply({
+                from: cleanFrom,
+                to,
+                subject,
+                messageId,
+                inReplyTo,
+                references,
+                orgId: candidateOrgId,
+            });
+            if (candidateMatch.lead && String(candidateMatch.matchedBy || "").startsWith("HEADER_")) {
+                match = candidateMatch;
+                matchedOrgId = candidateMatch.organization_id || candidateOrgId || mailboxOrgId;
+                break;
+            }
+            if (!fallbackMatch && (candidateMatch.ambiguous || candidateMatch.lead)) {
+                fallbackMatch = candidateMatch;
+                fallbackOrgId = candidateMatch.organization_id || candidateOrgId || mailboxOrgId;
+            }
+        }
+        if (!match.lead && fallbackMatch) {
+            match = fallbackMatch;
+            matchedOrgId = fallbackOrgId;
+        }
 
         if (match.ambiguous) {
-            const ambOrg = Number(match.organization_id || mailboxOrgId || 0);
+            const ambOrg = Number(match.organization_id || matchedOrgId || 0);
             const ambLead = match.candidateIds?.[0];
             if (!ambOrg || !ambLead) return { processed: true, ambiguous: true };
             await LeadEvent.create({
@@ -444,12 +483,16 @@ class EmailReplyListenerService {
         }
 
         let lead = match.lead;
-        if (!lead && mailboxOrgId) {
-            lead = await Lead.findByEmail(mailboxOrgId, cleanFrom);
+        if (!lead) {
+            for (const candidateOrgId of candidateOrgIds) {
+                if (!candidateOrgId) continue;
+                lead = await Lead.findByEmail(candidateOrgId, cleanFrom);
+                if (lead) break;
+            }
         }
 
         if (!lead) return null;
-        const orgId = Number(lead.organization_id || mailboxOrgId);
+        const orgId = Number(lead.organization_id || matchedOrgId);
         if (!orgId) return null;
         lead = await Lead.findById(lead.id, orgId) || lead;
 
