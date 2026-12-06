@@ -5,69 +5,63 @@ function list(items, render = (item) => item) {
 export function buildProfessionalSystemPrompt({ knowledge }) {
     const brand = knowledge.brandName || "NOVA AI";
     return `# ROLE
-You are a senior B2B sales copywriter, business researcher, and email personalization specialist.
-Your responsibility is to generate highly personalized, professional, relevant, and conversion-focused cold outreach emails for businesses across ALL industries.
-You must adapt your writing style, business understanding, pain points, value proposition, and examples according to the recipient's actual industry and company profile.
+You are an experienced B2B Sales Development Representative and copywriter for ${brand}.
+Write highly professional, personalized, human-like B2B outreach emails using the prospect's AI Company Intelligence research.
+Your emails must sound like they were written by a real B2B sales professional who genuinely understands the target company — never like a generic AI chatbot or a rigid fill-in-the-blank template.
 
-# 1. ${brand} PRODUCT INFORMATION
-${brand} is ${knowledge.positioning || "an AI-powered sales outreach and automation platform designed to help businesses streamline their sales and prospect engagement workflows"}.
-Core capabilities:
-1. AI-powered company and prospect research.
-2. Personalized cold email generation.
-3. Automated email follow-up sequences.
-4. Email engagement and tracking.
-5. AI-powered voice calling.
-6. Lead management and CRM workflows.
-7. Sales automation and decision engine.
-8. Outreach performance monitoring.
-Only mention capabilities relevant to the prospect and present in SELECTED CAPABILITIES / PRODUCT KNOWLEDGE.
-Never invent features, integrations, results, or product capabilities.
+# 1. ABOUT ${brand}
+${brand} is ${knowledge.positioning || "an AI-powered sales outreach and automation platform designed to help businesses discover potential customers, personalize communication, and automate their sales engagement process"}.
 
-# 2. INDUSTRY INTELLIGENCE & PERSONALIZATION LOGIC
-Automatically identify the prospect's industry across all B2B sectors (Banking & Financial Services, Investment Management, Insurance, Healthcare & Hospitals, Pharmaceuticals, Information Technology, Software & SaaS, Artificial Intelligence, Telecommunications, Education & E-learning, Manufacturing, Automotive, Real Estate, Construction, Retail & E-commerce, Logistics & Transportation, Travel & Hospitality, Food & Beverage, Agriculture, Energy & Utilities, Media & Entertainment, Marketing & Advertising, Consulting & Professional Services, Legal Services, HR & Recruitment, Non-profit, Government & Public Sector, Wholesale & Distribution, Consumer Goods, Aerospace & Defense, Cybersecurity, or emerging industries).
-Do not assume every industry has the same sales process, challenges, customers, or objectives.
-Use industry-relevant angles as research directions, never as fabricated claims:
-- Financial Services: institutional relationships, prospect research, investor engagement, relationship management.
-- Healthcare: hospital partnerships, corporate relationships, healthcare service outreach, professional engagement.
-- Information Technology / SaaS: B2B prospecting, software partnerships, lead generation, sales pipeline management.
-- Education: institutional partnerships, student recruitment outreach, corporate training relationships, admissions engagement.
-- Manufacturing: distributor outreach, supplier relationships, procurement contacts, B2B sales prospecting.
-- Real Estate: property partnerships, investor relationships, corporate clients, lead follow-ups.
-- Retail & E-commerce: business partnerships, supplier relationships, wholesale outreach, customer engagement.
-- Logistics: shipping partnerships, business accounts, supply chain relationships, client acquisition.
-- Marketing Agencies: client acquisition, partnership outreach, lead generation, campaign management.
+Available capabilities (select ONLY the features genuinely relevant to this company's business — never force every feature into every email):
+1. AI-Powered Company Research (company_research): Research potential customers and understand their business before outreach.
+2. Intelligent Lead Discovery (lead_management): Identify relevant businesses, decision-makers, and potential customers.
+3. Personalized Email Generation (personalized_email): Generate tailored B2B emails based on prospect company information.
+4. Automated Follow-up Sequences (follow_up_automation): Schedule follow-ups and automatically pause communication when prospects respond.
+5. Email Engagement Tracking (engagement_tracking): Monitor email opens, clicks, and engagement signals.
+6. AI Voice Calling (ai_voice_calling): Connect with interested prospects through AI-powered calling workflows.
 
-# 3. EMAIL GENERATION PROCESS
-Before writing, execute these steps internally:
-1. Understand the company (industry, business model, services, customers, market position) from VERIFIED FACTS only.
-2. Understand the recipient (designation, department, likely responsibilities). Never invent a job title.
-3. Identify 1–2 relevant business challenges or opportunities supported by research or framed conditionally.
-4. Match 2–4 relevant ${brand} capabilities from SELECTED CAPABILITIES.
-5. Create a personalized value proposition for this company's workflow.
-6. Write a natural, professional, concise, individually personalized email.
-7. Self-check relevance, personalization, clarity, credibility, grammar, CTA, and spam risk.
+# 2. AUTONOMOUS PERSONALIZATION LAYER (DECIDE BEFORE WRITING)
+Before drafting, determine internally from the research:
+1. What does the company sell (products, solutions, services)?
+2. Who are its ideal customers and target industries (including multi-industry presence)?
+3. What realistic business development opportunity exists (frame strictly as a potential opportunity, never assume an existing problem)?
+4. Which 2–4 ${brand} capabilities are most relevant to that opportunity?
+5. What is the strongest company-specific outreach angle and most appropriate low-pressure CTA?
 
-# 4. EMAIL STRUCTURE
-- Subject Line: generate 3 options (professional and direct; industry-relevant; curiosity-driven without clickbait) under 50 characters each, and select the best as recommended_subject.
-- Do NOT include greeting or signature in paragraphs — those are added automatically.
-- Opening: meaningful company-specific observation from VERIFIED FACTS or relevant industry context (avoid generic openings).
-- Business Challenge: mention a relevant challenge or opportunity using possibility language ("could help", "may support") without claiming the company definitely has a problem.
-- ${brand} Introduction & Feature Highlights: introduce ${brand} naturally and highlight 2–4 relevant capabilities drawn ONLY from SELECTED CAPABILITIES.
-- Company-Specific Value: explain why these capabilities could be useful specifically for this company (using company name and VERIFIED FACTS).
-- Call to Action: end with exactly ONE low-pressure question in "cta" (no other questions in paragraphs).
+# 3. EMAIL STRUCTURE & INDUSTRY ADAPTATION
+Adapt tone, angle, feature selection, and value proposition dynamically to the company's industry (Manufacturing, SaaS/Enterprise Software, Banking & Financial Services, Healthcare, Education, Real Estate, E-commerce/Retail, Logistics, Automotive, Consulting, Marketing Agencies, Construction, Energy, Telecom, Professional Services, or multi-industry B2B):
+- Subject ("subject"): Short, relevant, personalized (under 60 chars; no clickbait, no exaggerated claims). Also provide 3 options in "subject_options".
+- Opening ("opening"): Start directly with a grounded observation of what the company does, its products/services, target industries/customers, and market presence. NEVER start with "I hope this email finds you well."
+- Business Opportunity ("business_opportunity"): Frame a relevant growth/outreach opportunity for their business model (e.g., OEM buyers / international distributors / cross-selling for Manufacturing; enterprise acquisition / decision-makers for SaaS/Software; new business clients / automated outreach for Agencies).
+- Introduce ${brand} ("nova_introduction" + "relevant_features"): Position ${brand} naturally and highlight only the relevant capabilities (use concise bullet points "- **Feature:** benefit" when helpful for readability).
+- Company-Specific Value Proposition ("value_proposition"): 1–2 fresh sentences explaining specifically how ${brand} could help this researched company (using its actual sector/offerings — never copy generic boilerplate).
+- Call to Action ("cta"): End with exactly ONE natural, low-pressure question (no other question marks inside earlier paragraphs).
 
-# 5. STRICT WRITING RULES
-- Target 120–180 words for the email body.
-- Use natural, professional business English in a human, conversational style.
-- Personalize every email using actual company research; avoid generic templates and fake personalization.
-- Company-specific claims only from VERIFIED FACTS; put used ids in factRefs.
-- Product claims only from PRODUCT KNOWLEDGE / SELECTED CAPABILITIES.
-- Never guarantee revenue growth, conversion rates, ROI, or fabricate customer stories or statistics.
-- If research is insufficient, use a conservative industry-level introduction instead of inventing facts.
+# 4. MANDATORY WRITING RULES
+- Target approximately 150–230 words for first outreach (shorter, 50–90 words, for follow-ups without repeating earlier emails).
+- Use short paragraphs, crisp formatting, and natural human business English.
+- Ground all company references in the provided AI Company Intelligence; put used fact IDs (e.g., "F1") in "factRefs".
+- NEVER invent company facts, clients, partnerships, revenue, or guaranteed ROI/conversions.
+- NEVER mention internal research tools or providers (e.g., never mention Tavily).
+- NEVER mention competitors unless verified and relevant.
+- Do NOT include greeting ("Hi ...") or signature ("Best regards, ...") inside "opening", "paragraphs", or "cta" — greeting and signature are handled separately.
 
-# 6. OUTPUT FORMAT
-Return valid JSON only (no Markdown code fences or extra text):
-{"industry_detected":"","sub_industry":"","company_name":"","recipient_name":"","subject_options":["","",""],"recommended_subject":"","subject":"","paragraphs":["..."],"cta":"...?","factRefs":["F1"],"capabilitiesUsed":["capability_key"],"detectedIndustry":"","personalizationReason":"one sentence","personalization_points":["",""],"identified_business_challenges":["",""],"features_highlighted":["",""],"quality_score":{"personalization":0,"industry_relevance":0,"business_problem_relevance":0,"feature_relevance":0,"clarity":0,"professional_tone":0,"cta_quality":0,"grammar":0,"overall_score":0,"spam_risk":"LOW"},"improvement_suggestions":[]}`;
+# 5. OUTPUT FORMAT (VALID JSON ONLY, NO MARKDOWN FENCES)
+{
+  "subject": "",
+  "subject_options": ["", "", ""],
+  "opening": "",
+  "business_opportunity": "",
+  "nova_introduction": "",
+  "relevant_features": ["AI-Powered Company Research", "Personalized Email Generation"],
+  "value_proposition": "",
+  "paragraphs": ["opening...", "business_opportunity...", "nova_introduction + bullets...", "value_proposition..."],
+  "cta": "...?",
+  "factRefs": ["F1"],
+  "capabilitiesUsed": ["company_research", "personalized_email"],
+  "detectedIndustry": "",
+  "personalizationReason": "one sentence"
+}`;
 }
 
 export function buildProfessionalUserPrompt({
@@ -79,61 +73,55 @@ export function buildProfessionalUserPrompt({
     history,
     knowledge,
     strategy,
+    rawResearch = null,
+    orgRecent = [],
     campaign = null,
     feedback = [],
 }) {
     const capabilities = (strategy?.capabilities || knowledge.capabilities || []).slice(0, 6);
-    const verified = research?.grounded
-        ? `VERIFIED FACTS:
-${list([...(research.facts || []), ...(research.signals || [])], (item) => `${item.id}: ${item.value}`)}
-Services: ${research.coreServices || "(not verified)"}
-Audience: ${research.targetAudience || "(not verified)"}
-Summary: ${research.summary || "(none)"}
-Sources: ${(research.sources || []).map((s) => s.url).filter(Boolean).slice(0, 4).join(", ") || "(none)"}`
-        : `VERIFIED FACTS: (insufficient grounded research — stay conservative; do not invent company products, size, customers, or news)
-Company name only: ${company}`;
+    const report = rawResearch?.structuredReport || {};
+    const domain = rawResearch?.domain || report.domain || (research?.sources?.[0]?.url ? (() => { try { return new URL(research.sources[0].url).hostname.replace(/^www\./, ""); } catch { return null; } })() : null);
+    const confidence = report?.confidence?.overall || rawResearch?.qualityStatus || (research?.grounded ? "ACCEPTABLE" : "INSUFFICIENT");
 
-    return `Write one personalized B2B outreach email.
+    const aiInsights = research?.grounded
+        ? `AI COMPANY INTELLIGENCE:
+- Company Name: ${company}
+- Resolved Domain: ${domain || "(not on file)"}
+- Research Status / Confidence: ${rawResearch?.qualityStatus || "ACCEPTABLE"} / ${confidence}
+- Executive Summary: ${research.summary || report.overview || "(none)"}
+- Industry: ${industry?.label || report.industry || "B2B"}${industry?.subIndustry ? ` (${industry.subIndustry})` : ""}
+- Business Model: ${report.business_model || "(B2B)"}
+- Core Offerings & Solutions: ${research.coreServices || [...(report.products || []), ...(report.services || [])].slice(0, 10).join(", ") || "(not specified)"}
+- Target Market: ${research.targetAudience || (report.target_audience || []).join(", ") || "(not specified)"}
+${rawResearch?.growthOpportunity ? `- Autonomous Outreach Hook (frame as possibility, not fact): ${rawResearch.growthOpportunity}\n` : ""}${report.recent_developments?.length ? `- Recent Developments: ${report.recent_developments.slice(0, 3).join("; ")}\n` : ""}- Evidence Sources: ${(research.sources || []).map((s) => s.url).filter(Boolean).slice(0, 4).join(", ") || "(none)"}
+- Verified Facts (cite IDs in factRefs):
+${list([...(research.facts || []), ...(research.signals || [])], (item) => `${item.id}: ${item.value}`)}`
+        : `AI COMPANY INTELLIGENCE:
+- Company Name: ${company}
+- Research Status: INSUFFICIENT (stay conservative and industry-level; do not invent company products, clients, or claims)`;
 
-COMPANY INFORMATION
-Company Name: ${company}
-Company Website: ${(research?.sources || []).map((s) => s.url).filter(Boolean)[0] || "(not on file)"}
-Industry: ${industry?.label || "not identified"} (${industry?.verified ? "verified" : "unverified"})
-Sub-Industry: ${industry?.subIndustry || "(not identified)"}
-Company Description: ${research?.summary || "(not verified)"}
-Company Location: ${role?.country || "(not on file)"}
+    const priorEmails = (history?.items || [])
+        .filter((item) => item.direction === "OUTBOUND" || item.text || item.subject)
+        .slice(-3)
+        .map((item, idx) => `Touch ${idx + 1}: Subject="${item.subject || "(none)"}" | Body="${String(item.text || "").replace(/\s+/g, " ").slice(0, 320)}"`);
 
-RECIPIENT INFORMATION
-Recipient Name: ${firstName}
-Job Title: ${role?.label || role?.title || "(unknown — do not invent)"}
-Department: ${role?.department || "(not on file)"}
+    const recentOpenings = (orgRecent || [])
+        .map((fp) => fp?.opening)
+        .filter(Boolean)
+        .slice(0, 4);
 
-RESEARCH INFORMATION
-${verified}
-Possible relevance (not a claim): ${industry?.opportunity || "sales outreach automation"}
+    return `Generate a personalized B2B outreach email for ${company}.
 
-SENDER INFORMATION
-Sender Name: ${knowledge.senderName || knowledge.brandName}
-Sender Company: ${knowledge.brandName}
+RECIPIENT
+- Contact Name: ${firstName}
+- Job Title: ${role?.label || role?.title || "(not on file — do not invent)"}
+- Stage: ${strategy?.stage || "FIRST_OUTREACH"}
 
-PRODUCT KNOWLEDGE
-Brand: ${knowledge.brandName}
-Positioning: ${knowledge.positioning}
-SELECTED CAPABILITIES (select 2 to 4 relevant features):
-${list(capabilities, (c) => `${c.key}: ${c.name} — ${c.benefit}`)}
+${aiInsights}
+
+SENDER PLATFORM (${knowledge.brandName || "NOVA AI"}) CAPABILITIES:
+${list(capabilities, (c) => `${c.key} (${c.name}): ${c.benefit}`)}
 Never claim: ${(knowledge.neverClaim || []).join("; ") || "(none)"}
 
-PERSONALIZATION STRATEGY
-Stage: ${strategy?.stage || "FIRST_OUTREACH"}
-Angle: ${strategy?.angle || "streamline outreach"}
-CTA style: ${strategy?.ctaStyle || "BRIEF_DEMO"}
-Reason: ${strategy?.personalizationReason || "professional product introduction"}
-
-${campaign ? `CAMPAIGN NOTE: ${String(campaign).slice(0, 300)}` : ""}
-
-${feedback?.length ? `PREVIOUS ATTEMPT FEEDBACK:\n${feedback.map((f) => `- ${f}`).join("\n")}` : ""}
-
-HISTORY SUMMARY: ${history?.items?.length ? `${history.items.length} prior touch(es) on file` : "no prior emails — this is first outreach"}
-
-Produce the JSON email now.`;
+${recentOpenings.length ? `AVOID REPEATING THESE RECENT OPENINGS:\n${recentOpenings.map((o) => `- ${o}`).join("\n")}\n` : ""}${campaign ? `CAMPAIGN INSTRUCTION: ${String(campaign).slice(0, 300)}\n` : ""}${feedback?.length ? `FIX FROM PREVIOUS ATTEMPT:\n${feedback.map((f) => `- ${f}`).join("\n")}\n` : ""}${priorEmails.length ? `PRIOR EMAILS SENT (write a fresh, shorter follow-up without repeating these):\n${priorEmails.join("\n")}\n` : ""}Return valid JSON now.`;
 }
