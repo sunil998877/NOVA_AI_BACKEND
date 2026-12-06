@@ -43,7 +43,8 @@ import {
     precheckStep,
     resolveLeadTimezone,
 } from "./cadencePolicy.js";
-import { alignToWindow } from "./cadenceTime.js";
+import { env } from "../../../config/env.js";
+import { alignToWindow, isInsideWindow } from "./cadenceTime.js";
 import {
     CADENCE_ACTIONS,
     CADENCE_NEXT_ACTION,
@@ -620,13 +621,21 @@ async function gateDispatch(ctx, action) {
         });
         return { allowed: false, reason: "AI_RECOMMENDED" };
     }
+    const activeWindow = action === CADENCE_ACTIONS.CALL
+        ? settings?.callingWindow
+        : (action === CADENCE_ACTIONS.EMAIL ? settings?.emailWindow : null);
+    if (activeWindow && !userTriggered && !env.bypassTimingGates && !isInsideWindow(new Date(), activeWindow, timezone)) {
+        const nextAt = alignToWindow(new Date(), activeWindow, timezone);
+        await releaseStep(orgId, step, nextAt, `Outside ${action === CADENCE_ACTIONS.CALL ? "calling" : "email"} window`);
+        return { allowed: false, reason: "OUTSIDE_WINDOW" };
+    }
     const capacity = await applyCapacityGate(lead, action, {
         manual: userTriggered,
         botDial: !userTriggered && action === CADENCE_ACTIONS.CALL,
     });
     if (!capacity.allowed) {
-        const retryAt = action === CADENCE_ACTIONS.CALL
-            ? alignToWindow(new Date(Date.now() + CAPACITY_RETRY_MS), settings?.callingWindow, timezone)
+        const retryAt = activeWindow
+            ? alignToWindow(new Date(Date.now() + CAPACITY_RETRY_MS), activeWindow, timezone)
             : new Date(Date.now() + CAPACITY_RETRY_MS);
         await releaseStep(orgId, step, retryAt, `Capacity: ${capacity.reason}`);
         return { allowed: false, reason: capacity.reason };

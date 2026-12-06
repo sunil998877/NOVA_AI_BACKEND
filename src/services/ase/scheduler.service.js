@@ -309,6 +309,25 @@ class AseScheduler {
             manual: Boolean(options.manual),
         });
         if (!dispatchGate.allowed) {
+            const failures = dispatchGate.risk?.compliance?.failures || [];
+            const outsideHours = failures.some((f) => f?.code === "OUTSIDE_SENDING_HOURS")
+                || /outside allowed sending hours/i.test(dispatchGate.reason || "");
+            if (action === "EMAIL" && outsideHours && !options.approved && !options.manual) {
+                const nextSlot = calculateNextCallingTime(workingLead, { delaySeconds: 0 });
+                await Lead.updateById(
+                    workingLead.id,
+                    { next_action: "EMAIL", next_action_time: nextSlot },
+                    orgId
+                );
+                return {
+                    executed: false,
+                    reason: dispatchGate.reason,
+                    queued: false,
+                    rescheduled: true,
+                    nextActionTime: nextSlot,
+                    approvalId: null,
+                };
+            }
             return {
                 executed: false,
                 reason: dispatchGate.reason,
