@@ -144,9 +144,17 @@ function parseModelDraft(raw) {
         return null;
     }
     const subject = String(parsed.recommended_subject || parsed.subject || "").replace(/\s+/g, " ").trim();
-    let paragraphs = Array.isArray(parsed.paragraphs)
+    const sectionParts = [
+        parsed.opening,
+        parsed.business_opportunity,
+        parsed.nova_introduction,
+        parsed.value_proposition,
+    ].map((item) => String(item || "").trim()).filter(Boolean);
+    let paragraphs = Array.isArray(parsed.paragraphs) && parsed.paragraphs.length
         ? parsed.paragraphs.map((item) => String(item || "").trim()).filter(Boolean)
-        : String(parsed.email_body || parsed.body || parsed.text || "").split(/\n{2,}/).map((item) => item.trim()).filter(Boolean);
+        : (sectionParts.length
+            ? sectionParts
+            : String(parsed.email_body || parsed.body || parsed.text || "").split(/\n{2,}/).map((item) => item.trim()).filter(Boolean));
     let cta = String(parsed.cta || "").trim();
     paragraphs = paragraphs
         .filter((item) => !/^(hi|hello|dear)\b[^\n]{0,40},?$/i.test(item))
@@ -163,6 +171,13 @@ function parseModelDraft(raw) {
         subjectOptions: Array.isArray(parsed.subject_options) ? parsed.subject_options.map(String).slice(0, 3) : [],
         paragraphs: paragraphs.slice(0, maxParagraphs),
         cta,
+        sections: sectionParts.length ? {
+            opening: parsed.opening || null,
+            business_opportunity: parsed.business_opportunity || null,
+            nova_introduction: parsed.nova_introduction || null,
+            relevant_features: Array.isArray(parsed.relevant_features) ? parsed.relevant_features.map(String).slice(0, 6) : [],
+            value_proposition: parsed.value_proposition || null,
+        } : null,
         factRefs: Array.isArray(parsed.factRefs) ? parsed.factRefs.map(String).slice(0, 8) : [],
         capabilitiesUsed: Array.isArray(parsed.capabilitiesUsed)
             ? parsed.capabilitiesUsed.map(String).slice(0, 6)
@@ -187,8 +202,8 @@ async function generateWithModel(client, context, strategy, feedback, attempt) {
         role: "main",
         reasoningEffort: "medium",
         temperature: style === "professional"
-            ? Math.min(0.45 + attempt * 0.08, 0.7)
-            : Math.min(0.55 + attempt * 0.1, 0.85),
+            ? Math.min(0.75 + attempt * 0.05, 0.9)
+            : Math.min(0.65 + attempt * 0.08, 0.9),
         responseFormat: { type: "json_object" },
         messages: [
             { role: "system", content: system },
@@ -200,8 +215,11 @@ async function generateWithModel(client, context, strategy, feedback, attempt) {
     return draft;
 }
 
-function signatureFor(knowledge) {
-    const sender = knowledge.senderName || knowledge.brandName;
+function signatureFor(knowledge, style = "professional") {
+    const sender = knowledge.senderName || knowledge.brandName || "NOVA AI";
+    if (style === "professional" && /^nova ai$/i.test(String(sender).trim())) {
+        return "NOVA AI Team";
+    }
     return knowledge.brandName && knowledge.brandName.toLowerCase() !== String(sender).toLowerCase()
         ? `${sender}\n${knowledge.brandName}`
         : sender;
@@ -214,7 +232,7 @@ async function evaluateCandidate(draft, context, strategy, generator, options = 
         ? `Hi ${companyLabel === "there" ? context.firstName : `${companyLabel} Team`},`
         : `Hi ${context.firstName},`;
     const body = [...draft.paragraphs, draft.cta].filter(Boolean).join("\n\n");
-    const cleaned = sanitizeOutreachEmail({ subject: draft.subject, text: `${greeting}\n\n${body}` }, signatureFor(context.knowledge));
+    const cleaned = sanitizeOutreachEmail({ subject: draft.subject, text: `${greeting}\n\n${body}` }, signatureFor(context.knowledge, style));
     const similarity = checkSimilarity({ subject: cleaned.subject, text: cleaned.text }, {
         firstName: context.firstName,
         company: context.company,
@@ -517,7 +535,7 @@ export function scoreExternalDraft(context, { subject, text }) {
         ? `Hi ${companyLabel === "there" ? context.firstName : `${companyLabel} Team`},`
         : `Hi ${context.firstName},`;
     const body = [...draft.paragraphs, draft.cta].filter(Boolean).join("\n\n");
-    const cleaned = sanitizeOutreachEmail({ subject: draft.subject, text: `${greeting}\n\n${body}` }, signatureFor(context.knowledge));
+    const cleaned = sanitizeOutreachEmail({ subject: draft.subject, text: `${greeting}\n\n${body}` }, signatureFor(context.knowledge, style));
     const similarity = checkSimilarity({ subject: cleaned.subject, text: cleaned.text }, {
         firstName: context.firstName,
         company: context.company,
