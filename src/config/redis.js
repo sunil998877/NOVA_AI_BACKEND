@@ -52,7 +52,7 @@ export function redisConnectionOptions(kind = "shared") {
         maxRetriesPerRequest: null,
         enableReadyCheck: true,
         connectTimeout: 8000,
-        family: 0,
+        family: Number(process.env.REDIS_FAMILY || 4),
         tls,
     };
 }

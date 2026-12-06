@@ -38,13 +38,35 @@ export function getCurrentHourInTimezone(timezone = "Asia/Kolkata") {
     }
 }
 
+const DEFAULT_ALLOWED_DAYS = [1, 2, 3, 4, 5]; // Mon-Fri (industry B2B default; skips Sat=6, Sun=0)
+const WEEKDAY_MAP = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+function resolveAllowedDays(options = {}, startHour = 9, endHour = 20) {
+    if (Array.isArray(options.days) && options.days.length > 0) {
+        return options.days.map(Number);
+    }
+    const rawEnv = process.env.ASE_ALLOWED_DAYS;
+    if (rawEnv && String(rawEnv).trim()) {
+        const parsed = String(rawEnv)
+            .split(",")
+            .map((v) => Number(v.trim()))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n <= 6);
+        if (parsed.length > 0) return parsed;
+    }
+    if (startHour === 0 && endHour === 24 && options.days === undefined) {
+        return [0, 1, 2, 3, 4, 5, 6];
+    }
+    return DEFAULT_ALLOWED_DAYS;
+}
+
 export function isWithinCallingHours(lead, options = {}) {
     const startHour = Number(options.startHour ?? process.env.ASE_CALLING_HOURS_START ?? 9);
     const endHour = Number(options.endHour ?? process.env.ASE_CALLING_HOURS_END ?? 20);
     const tz = getLeadTimezone(lead, options.timezone || process.env.ASE_CALLING_TIMEZONE || "Asia/Kolkata");
-    const currentHour = getCurrentHourInTimezone(tz);
+    const allowedDays = resolveAllowedDays(options, startHour, endHour);
+    const parts = getTzParts(new Date(), tz);
 
-    return currentHour >= startHour && currentHour < endHour;
+    return allowedDays.includes(parts.weekday) && parts.hour >= startHour && parts.hour < endHour;
 }
 
 export function calculateNextCallingTime(lead, options = {}) {
@@ -52,28 +74,24 @@ export function calculateNextCallingTime(lead, options = {}) {
     const endHour = Number(options.endHour ?? process.env.ASE_CALLING_HOURS_END ?? 20);
     const delaySeconds = Number(options.delaySeconds ?? process.env.ASE_AUTO_CALL_DELAY_SECONDS ?? 30);
     const tz = getLeadTimezone(lead, options.timezone || process.env.ASE_CALLING_TIMEZONE || "Asia/Kolkata");
+    const allowedDays = resolveAllowedDays(options, startHour, endHour);
 
     const now = new Date();
     const candidateTime = new Date(now.getTime() + delaySeconds * 1000);
+    const parts = getTzParts(candidateTime, tz);
 
-    let candidateHour;
-    try {
-        const str = new Intl.DateTimeFormat("en-US", {
-            timeZone: tz,
-            hour: "numeric",
-            hour12: false,
-        }).format(candidateTime);
-        candidateHour = Number(str) % 24;
-    } catch {
-        candidateHour = candidateTime.getHours();
-    }
-
-    if (candidateHour >= startHour && candidateHour < endHour) {
+    if (allowedDays.includes(parts.weekday) && parts.hour >= startHour && parts.hour < endHour) {
         return candidateTime;
     }
 
-    const parts = getTzParts(candidateTime, tz);
-    const nextParts = candidateHour >= endHour ? addDaysParts(parts, 1) : parts;
+    let nextParts = (!allowedDays.includes(parts.weekday) || parts.hour >= endHour)
+        ? addDaysParts(parts, 1)
+        : { year: parts.year, month: parts.month, day: parts.day, weekday: parts.weekday };
+
+    for (let i = 0; i < 7 && !allowedDays.includes(nextParts.weekday); i += 1) {
+        nextParts = addDaysParts(nextParts, 1);
+    }
+
     return zonedLocalTime(tz, nextParts.year, nextParts.month, nextParts.day, startHour, 0);
 }
 
@@ -93,6 +111,7 @@ export function getHourInTimezone(date, timezone = "Asia/Kolkata") {
 function getTzParts(date, timezone) {
     const formatter = new Intl.DateTimeFormat("en-US", {
         timeZone: timezone,
+        weekday: "short",
         year: "numeric",
         month: "2-digit",
         day: "2-digit",
@@ -102,6 +121,7 @@ function getTzParts(date, timezone) {
     });
     const parts = Object.fromEntries(formatter.formatToParts(date).map((part) => [part.type, part.value]));
     return {
+        weekday: WEEKDAY_MAP[parts.weekday] ?? date.getUTCDay(),
         year: Number(parts.year),
         month: Number(parts.month),
         day: Number(parts.day),
@@ -126,6 +146,7 @@ function addDaysParts(parts, days) {
         year: next.getUTCFullYear(),
         month: next.getUTCMonth() + 1,
         day: next.getUTCDate(),
+        weekday: next.getUTCDay(),
     };
 }
 
