@@ -91,6 +91,7 @@ export async function buildTransportConfig(account, plainPasswordOverride = null
         host: account.host,
         port: Number(account.port || 587),
         secure: Boolean(account.secure),
+        family: 4,
         auth,
         tls: {
             rejectUnauthorized: false,
@@ -170,7 +171,20 @@ export async function verifySavedAccountConnection(id, orgId = null) {
     try {
         const config = await buildTransportConfig(account);
         transporter = nodemailer.createTransport(config);
-        await transporter.verify();
+        try {
+            await transporter.verify();
+        } catch (firstErr) {
+            const msg = String(firstErr?.message || "").toLowerCase();
+            const isTimeout = msg.includes("timeout") || msg.includes("etimedout") || msg.includes("greeting");
+            if (!isTimeout) throw firstErr;
+            try { transporter.close(); } catch (_) {}
+            const retryAccount = account.auth_type !== "oauth2" && Number(account.port || 587) === 587
+                ? { ...account, port: 465, secure: true }
+                : account;
+            const retryConfig = await buildTransportConfig(retryAccount, null, account.auth_type === "oauth2");
+            transporter = nodemailer.createTransport(retryConfig);
+            await transporter.verify();
+        }
         await execute(
             "UPDATE sender_accounts SET verified_at = NOW(), status = 'active', last_error = NULL WHERE id = ?",
             [Number(account.id)]
