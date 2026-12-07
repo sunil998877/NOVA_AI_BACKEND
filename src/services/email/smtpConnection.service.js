@@ -130,7 +130,27 @@ export async function getTransporterForAccount(account) {
     return transporter;
 }
 
+async function verifyResendApiKey(apiKey) {
+    const key = String(apiKey || "").trim();
+    if (!key) return { ok: false, error: "Resend API key is required" };
+    try {
+        const res = await fetch("https://api.resend.com/domains", {
+            headers: { Authorization: `Bearer ${key}` },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            return { ok: false, error: data?.message || `Resend verification failed (${res.status})` };
+        }
+        return { ok: true, message: "Resend API connection verified successfully" };
+    } catch (err) {
+        return { ok: false, error: err.message || "Failed to verify Resend API connection" };
+    }
+}
+
 export async function testUnsavedSmtpConnection({ host, port, username, password, secure, tlsCiphers }) {
+    if (String(host || "").trim().toLowerCase() === "smtp.resend.com") {
+        return verifyResendApiKey(password);
+    }
     const portNum = Number(port) || 587;
     const isSecure = portNum === 465 ? true : (portNum === 587 ? false : (secure !== undefined ? Boolean(secure) : false));
     const config = await buildTransportConfig(
@@ -185,6 +205,24 @@ export async function verifySavedAccountConnection(id, orgId = null) {
     }
     if (account.status === "disconnected") {
         return { ok: false, error: "Email account is disconnected. Reconnect before verifying." };
+    }
+
+    if (String(account.host || "").trim().toLowerCase() === "smtp.resend.com") {
+        const auth = await resolveAuthOptions(account);
+        const check = await verifyResendApiKey(auth?.pass);
+        if (check.ok) {
+            await execute(
+                "UPDATE sender_accounts SET verified_at = NOW(), status = 'active', last_error = NULL WHERE id = ?",
+                [Number(account.id)]
+            );
+            evictTransporterCache(account.id);
+            return { ok: true, message: check.message };
+        }
+        await execute(
+            "UPDATE sender_accounts SET status = 'error', last_error = ? WHERE id = ?",
+            [String(check.error || "Verification failed").slice(0, 500), Number(account.id)]
+        );
+        return check;
     }
 
     let transporter;
