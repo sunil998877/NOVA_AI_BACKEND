@@ -251,7 +251,7 @@ export const SenderAccount = {
         } finally {
             try {
                 transporter.close();
-            } catch (_) {}
+            } catch (_) { }
         }
     },
 
