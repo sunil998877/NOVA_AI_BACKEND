@@ -9,6 +9,31 @@ import { isTimeInSendingWindow, calculateNextWindowOpening, getPacingDelayMs } f
 import { toMysqlDateTime } from "../../utils/datetime.js";
 import { env } from "../../config/env.js";
 
+async function sendViaResendApi({ apiKey, from, to, subject, html, text, replyTo, headers }) {
+    const payload = {
+        from,
+        to: Array.isArray(to) ? to : [to],
+        subject,
+        html: html || undefined,
+        text: text || undefined,
+        reply_to: replyTo || undefined,
+        headers: headers || undefined,
+    };
+    const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+        },
+        body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(data?.message || data?.error || `Resend API failed (${response.status})`);
+    }
+    return { messageId: data?.id || `resend_${Date.now()}` };
+}
+
 export const unifiedDeliveryService = {
     async deliverSingle({
         orgId = 1,
@@ -147,6 +172,34 @@ export const unifiedDeliveryService = {
         }
 
         try {
+            const isResendSender = String(sender.host || "").trim().toLowerCase() === "smtp.resend.com";
+            const useEnvResend = Boolean(sender.is_fallback && env.resend?.apiKey);
+            if (isResendSender || useEnvResend) {
+                const auth = isResendSender ? await smtpConnectionService.resolveAuthOptions(sender) : null;
+                const apiKey = isResendSender ? auth?.pass : env.resend.apiKey;
+                const resendFrom = (useEnvResend && env.resend?.from) ? env.resend.from : effectiveFrom;
+                if (apiKey) {
+                    const resendResult = await sendViaResendApi({
+                        apiKey,
+                        from: resendFrom,
+                        to,
+                        subject,
+                        html,
+                        text: plainText,
+                        replyTo: effectiveReplyTo,
+                        headers: mailOptions.headers,
+                    });
+                    return {
+                        success: true,
+                        status: "SUCCEEDED",
+                        deliveryMethod: "resend_api",
+                        messageId: resendResult.messageId,
+                        senderAccountId: sender.id,
+                        senderEmail: sender.email,
+                    };
+                }
+            }
+
             let transporter = await smtpConnectionService.getTransporterForAccount(sender);
             let info;
             try {

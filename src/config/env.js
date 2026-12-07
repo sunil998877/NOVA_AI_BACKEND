@@ -217,6 +217,10 @@ export const env = {
         pass: process.env.SMTP_PASS || "",
         from: (process.env.EMAIL_FROM || process.env.SMTP_USER || "").replace(/^["']|["']$/g, ""),
     },
+    resend: {
+        apiKey: String(process.env.RESEND_API_KEY || "").trim(),
+        from: String(process.env.RESEND_FROM || process.env.EMAIL_FROM || process.env.SMTP_USER || "").replace(/^["']|["']$/g, "").trim(),
+    },
     imap: {
         host: process.env.IMAP_HOST || (process.env.SMTP_HOST ? process.env.SMTP_HOST.replace(/^smtp\./i, "imap.") : "imap.hostinger.com"),
         port: Number(process.env.IMAP_PORT || 993),
