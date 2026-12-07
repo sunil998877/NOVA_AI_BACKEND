@@ -153,15 +153,24 @@ export const unifiedDeliveryService = {
                 info = await transporter.sendMail(mailOptions);
             } catch (firstErr) {
                 const msg = String(firstErr?.message || "").toLowerCase();
-                const isClosedPool = msg.includes("connection was closed")
+                const isTransientOrPool = msg.includes("connection was closed")
                     || msg.includes("connection closed")
+                    || msg.includes("connection timeout")
+                    || msg.includes("greeting never received")
+                    || msg.includes("etimedout")
                     || msg.includes("maximum number of retries")
                     || msg.includes("econnreset")
                     || msg.includes("badcredentials")
                     || msg.includes("535");
-                if (!isClosedPool) throw firstErr;
+                if (!isTransientOrPool) throw firstErr;
                 if (sender.id > 0) smtpConnectionService.evictTransporterCache(sender.id);
-                const fresh = await smtpConnectionService.createFreshTransporter(sender, sender?.auth_type === "oauth2");
+                const useAltPort = (msg.includes("timeout") || msg.includes("etimedout") || msg.includes("greeting"))
+                    && sender.auth_type !== "oauth2"
+                    && Number(sender.port || 587) === 587;
+                const retrySender = useAltPort
+                    ? { ...sender, port: 465, secure: true }
+                    : sender;
+                const fresh = await smtpConnectionService.createFreshTransporter(retrySender, sender?.auth_type === "oauth2");
                 try {
                     info = await fresh.sendMail(mailOptions);
                 } finally {
