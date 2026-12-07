@@ -256,6 +256,27 @@ export const SenderAccount = {
     },
 
     getDefaultFallbackSender() {
+        if ((!env.smtp.host || !env.smtp.user) && env.resend?.apiKey && env.resend?.from) {
+            const addr = env.resend.from.match(/<([^>]+)>/)?.[1] || env.resend.from;
+            return {
+                id: 0,
+                organization_id: 1,
+                name: env.novaSenderName || "NOVA AI",
+                email: addr,
+                reply_to: addr,
+                host: "smtp.resend.com",
+                port: 465,
+                username: "resend",
+                password_encrypted: encryptSecret(env.resend.apiKey),
+                secure: true,
+                daily_limit: 500,
+                hourly_limit: 100,
+                current_day_sends: 0,
+                current_hour_sends: 0,
+                status: "active",
+                is_fallback: true,
+            };
+        }
         if (!env.smtp.host || !env.smtp.user) return null;
         const portNum = Number(env.smtp.port || 587);
         return {
