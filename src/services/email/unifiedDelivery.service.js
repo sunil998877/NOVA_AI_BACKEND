@@ -6,8 +6,43 @@ import { smtpConnectionService } from "./smtpConnection.service.js";
 import { emailAccountService } from "./emailAccount.service.js";
 import { checkRecipientCompliance } from "./complianceCheck.service.js";
 import { isTimeInSendingWindow, calculateNextWindowOpening, getPacingDelayMs } from "./pacingWindow.service.js";
+import nodemailer from "nodemailer";
 import { toMysqlDateTime } from "../../utils/datetime.js";
 import { env } from "../../config/env.js";
+
+async function sendViaGmailApi({ accessToken, mailOptions }) {
+    const rawTransport = nodemailer.createTransport({ streamTransport: true, newline: "unix", buffer: true });
+    const built = await rawTransport.sendMail(mailOptions);
+    const raw = Buffer.from(built.message)
+        .toString("base64")
+        .replace(/\+/g, "-")
+        .replace(/\//g, "_")
+        .replace(/=+$/g, "");
+    const response = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/messages/send", {
+        method: "POST",
+        headers: {
+            Authorization: `Bearer ${accessToken}`,
+            "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ raw }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+        throw new Error(data?.error?.message || `Gmail API failed (${response.status})`);
+    }
+    return { messageId: data?.id || `gmail_${Date.now()}` };
+}
+
+function resolveResendFromAddress(sender, effectiveFrom) {
+    const configured = String(env.resend?.from || env.smtp?.from || "").trim();
+    const senderDomain = String(sender?.email || "").split("@")[1]?.toLowerCase() || "";
+    const configuredEmail = configured.match(/<([^>]+)>/)?.[1] || configured;
+    const configuredDomain = String(configuredEmail).split("@")[1]?.toLowerCase() || "";
+    if (senderDomain && configuredDomain && senderDomain === configuredDomain) {
+        return effectiveFrom;
+    }
+    return configured || effectiveFrom;
+}
 
 async function sendViaResendApi({ apiKey, from, to, subject, html, text, replyTo, headers }) {
     const payload = {
@@ -202,6 +237,7 @@ export const unifiedDeliveryService = {
 
             let transporter = await smtpConnectionService.getTransporterForAccount(sender);
             let info;
+            let deliveryMethod = sender.auth_type === "oauth2" ? "oauth2_smtp" : (sender.secure ? "smtp_ssl" : "smtp");
             try {
                 info = await transporter.sendMail(mailOptions);
             } catch (firstErr) {
@@ -211,6 +247,7 @@ export const unifiedDeliveryService = {
                     || msg.includes("connection timeout")
                     || msg.includes("greeting never received")
                     || msg.includes("etimedout")
+                    || msg.includes("econnrefused")
                     || msg.includes("maximum number of retries")
                     || msg.includes("econnreset")
                     || msg.includes("badcredentials")
@@ -223,11 +260,47 @@ export const unifiedDeliveryService = {
                 const retrySender = useAltPort
                     ? { ...sender, port: 465, secure: true }
                     : sender;
-                const fresh = await smtpConnectionService.createFreshTransporter(retrySender, sender?.auth_type === "oauth2");
                 try {
-                    info = await fresh.sendMail(mailOptions);
-                } finally {
-                    try { fresh.close(); } catch (_) {}
+                    const fresh = await smtpConnectionService.createFreshTransporter(retrySender, sender?.auth_type === "oauth2");
+                    try {
+                        info = await fresh.sendMail(mailOptions);
+                    } finally {
+                        try { fresh.close(); } catch (_) {}
+                    }
+                } catch (secondErr) {
+                    const secondMsg = String(secondErr?.message || "").toLowerCase();
+                    const isNetworkTimeout = secondMsg.includes("timeout")
+                        || secondMsg.includes("etimedout")
+                        || secondMsg.includes("econnrefused")
+                        || secondMsg.includes("greeting");
+                    if (!isNetworkTimeout) throw secondErr;
+
+                    if (sender.auth_type === "oauth2" && sender.provider === "gmail") {
+                        try {
+                            const oauth = await smtpConnectionService.resolveAuthOptions(sender, true);
+                            if (oauth?.accessToken) {
+                                info = await sendViaGmailApi({ accessToken: oauth.accessToken, mailOptions });
+                                deliveryMethod = "gmail_api";
+                            }
+                        } catch (_) {}
+                    }
+
+                    if (!info && env.resend?.apiKey) {
+                        const resendFrom = resolveResendFromAddress(sender, effectiveFrom);
+                        info = await sendViaResendApi({
+                            apiKey: env.resend.apiKey,
+                            from: resendFrom,
+                            to,
+                            subject,
+                            html,
+                            text: plainText,
+                            replyTo: effectiveReplyTo,
+                            headers: mailOptions.headers,
+                        });
+                        deliveryMethod = "resend_api_fallback";
+                    }
+
+                    if (!info) throw secondErr;
                 }
             } finally {
                 if (sender?.auth_type === "oauth2") {
@@ -237,7 +310,7 @@ export const unifiedDeliveryService = {
             return {
                 success: true,
                 status: "SUCCEEDED",
-                deliveryMethod: sender.auth_type === "oauth2" ? "oauth2_smtp" : (sender.secure ? "smtp_ssl" : "smtp"),
+                deliveryMethod,
                 messageId: info.messageId,
                 senderAccountId: sender.id,
                 senderEmail: sender.email,

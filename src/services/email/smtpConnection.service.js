@@ -241,7 +241,19 @@ export async function verifySavedAccountConnection(id, orgId = null) {
                 : account;
             const retryConfig = await buildTransportConfig(retryAccount, null, account.auth_type === "oauth2");
             transporter = nodemailer.createTransport(retryConfig);
-            await transporter.verify();
+            try {
+                await transporter.verify();
+            } catch (secondErr) {
+                if (account.auth_type === "oauth2" && account.provider === "gmail") {
+                    const oauth = await resolveAuthOptions(account, true);
+                    const gRes = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/profile", {
+                        headers: { Authorization: `Bearer ${oauth?.accessToken}` },
+                    });
+                    if (!gRes.ok) throw secondErr;
+                } else {
+                    throw secondErr;
+                }
+            }
         }
         await execute(
             "UPDATE sender_accounts SET verified_at = NOW(), status = 'active', last_error = NULL WHERE id = ?",
