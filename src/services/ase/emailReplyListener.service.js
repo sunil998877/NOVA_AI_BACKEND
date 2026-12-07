@@ -313,81 +313,89 @@ class EmailReplyListenerService {
             await client.connect();
             this.logRecovery(config.host, config.port);
 
-            const lock = await client.getMailboxLock("INBOX");
-            try {
-                const searchSeqs = await client.search({ seen: false });
-                let targetSeqs = [];
-                if (Array.isArray(searchSeqs) && searchSeqs.length > 0) {
-                    targetSeqs = searchSeqs.slice(-15).reverse();
-                } else if (client.mailbox?.exists > 0) {
-                    const total = client.mailbox.exists;
-                    const count = Math.min(5, total);
-                    for (let i = 0; i < count; i++) {
-                        targetSeqs.push(total - i);
+            const listedBoxes = await client.list().catch(() => []);
+            const junkFolders = listedBoxes
+                .filter((box) => box?.path && (box.specialUse === "\\Junk" || /(^|[./])(junk|spam)$/i.test(box.path)))
+                .map((box) => box.path);
+            const foldersToScan = [...new Set(["INBOX", ...junkFolders])];
+
+            for (const folder of foldersToScan) {
+                const lock = await client.getMailboxLock(folder);
+                try {
+                    const searchSeqs = await client.search({ seen: false });
+                    let targetSeqs = [];
+                    if (Array.isArray(searchSeqs) && searchSeqs.length > 0) {
+                        targetSeqs = searchSeqs.slice(-15).reverse();
+                    } else if (client.mailbox?.exists > 0) {
+                        const total = client.mailbox.exists;
+                        const count = Math.min(5, total);
+                        for (let i = 0; i < count; i++) {
+                            targetSeqs.push(total - i);
+                        }
                     }
-                }
 
-                for (const seq of targetSeqs) {
-                    try {
-                        const msg = await client.fetchOne(seq, { uid: true, envelope: true, source: true });
-                        if (!msg) continue;
-
-                        const parsed = await simpleParser(msg.source);
-                        const messageId = parsed.messageId || `${msg.uid}_${parsed.date?.getTime() || Date.now()}`;
-                        if (this.processedMessageIds.has(messageId)) {
-                            continue;
-                        }
-
-                        const existingRows = await query(
-                            "SELECT id FROM lead_events WHERE event_type = 'EMAIL_REPLY_RECEIVED' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.messageId')) = ? LIMIT 1",
-                            [messageId]
-                        );
-                        if (existingRows && existingRows.length > 0) {
-                            this.processedMessageIds.add(messageId);
-                            continue;
-                        }
-
-                        const fromAddress = extractEmailAddress(parsed.from?.value?.[0]?.address || parsed.from?.text || "");
-                        const toAddress = extractEmailAddress(parsed.to?.value?.[0]?.address || parsed.to?.text || "");
-                        const subject = parsed.subject || "";
-                        const fullText = parsed.text || parsed.html || "";
-                        const cleanBody = extractCleanReply(fullText);
-                        const inReplyTo = parsed.inReplyTo || null;
-                        const rawRefs = parsed.references;
-                        const references = Array.isArray(rawRefs) ? rawRefs : (typeof rawRefs === "string" ? [rawRefs] : []);
-
-                        const isNovaSent = Boolean(parsed.headers?.has("x-nova-delivery-id") || parsed.headers?.has("x-nova-sender-id"));
-                        const isSelfReply = Boolean(inReplyTo || references.length || /^re:/i.test(subject));
-                        if (fromAddress && !isNovaSent && (fromAddress !== config.user.toLowerCase() || isSelfReply)) {
-                            const result = await this.handleIncomingReply({
-                                from: fromAddress,
-                                to: toAddress,
-                                subject,
-                                body: cleanBody,
-                                rawText: fullText,
-                                messageId,
-                                inReplyTo,
-                                references,
-                                date: parsed.date || new Date(),
-                                organizationId: config.organizationId || null,
-                                organizationIds: Array.isArray(config.organizationIds) ? config.organizationIds : null,
-                                senderAccountId: config.senderAccountId || null,
-                            });
-                            if (result?.processed) {
-                                processedCount++;
-                            }
-                        }
-
-                        this.processedMessageIds.add(messageId);
+                    for (const seq of targetSeqs) {
                         try {
-                            await client.messageFlagsAdd({ uid: msg.uid }, ["\\Seen"]);
-                        } catch {}
-                    } catch (msgErr) {
-                        this.logError("MESSAGE", `Error processing message: ${msgErr.message}`);
+                            const msg = await client.fetchOne(seq, { uid: true, envelope: true, source: true });
+                            if (!msg) continue;
+
+                            const parsed = await simpleParser(msg.source);
+                            const messageId = parsed.messageId || `${msg.uid}_${parsed.date?.getTime() || Date.now()}`;
+                            if (this.processedMessageIds.has(messageId)) {
+                                continue;
+                            }
+
+                            const existingRows = await query(
+                                "SELECT id FROM lead_events WHERE event_type = 'EMAIL_REPLY_RECEIVED' AND JSON_UNQUOTE(JSON_EXTRACT(payload, '$.messageId')) = ? LIMIT 1",
+                                [messageId]
+                            );
+                            if (existingRows && existingRows.length > 0) {
+                                this.processedMessageIds.add(messageId);
+                                continue;
+                            }
+
+                            const fromAddress = extractEmailAddress(parsed.from?.value?.[0]?.address || parsed.from?.text || "");
+                            const toAddress = extractEmailAddress(parsed.to?.value?.[0]?.address || parsed.to?.text || "");
+                            const subject = parsed.subject || "";
+                            const fullText = parsed.text || parsed.html || "";
+                            const cleanBody = extractCleanReply(fullText);
+                            const inReplyTo = parsed.inReplyTo || null;
+                            const rawRefs = parsed.references;
+                            const references = Array.isArray(rawRefs) ? rawRefs : (typeof rawRefs === "string" ? [rawRefs] : []);
+
+                            const isNovaSent = Boolean(parsed.headers?.has("x-nova-delivery-id") || parsed.headers?.has("x-nova-sender-id"));
+                            const isSelfReply = Boolean(inReplyTo || references.length || /^re:/i.test(subject));
+                            if (fromAddress && !isNovaSent && (fromAddress !== config.user.toLowerCase() || isSelfReply)) {
+                                const result = await this.handleIncomingReply({
+                                    from: fromAddress,
+                                    to: toAddress,
+                                    subject,
+                                    body: cleanBody,
+                                    rawText: fullText,
+                                    messageId,
+                                    inReplyTo,
+                                    references,
+                                    date: parsed.date || new Date(),
+                                    organizationId: config.organizationId || null,
+                                    organizationIds: Array.isArray(config.organizationIds) ? config.organizationIds : null,
+                                    senderAccountId: config.senderAccountId || null,
+                                });
+                                if (result?.processed) {
+                                    processedCount++;
+                                }
+                            }
+
+                            this.processedMessageIds.add(messageId);
+                            try {
+                                await client.messageFlagsAdd({ uid: msg.uid }, ["\\Seen"]);
+                            } catch {}
+                        } catch (msgErr) {
+                            this.logError("MESSAGE", `Error processing message: ${msgErr.message}`);
+                        }
                     }
+                } finally {
+                    lock.release();
                 }
-            } finally {
-                lock.release();
             }
 
             try {
