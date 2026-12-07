@@ -96,9 +96,9 @@ export async function buildTransportConfig(account, plainPasswordOverride = null
             rejectUnauthorized: false,
             ciphers: account.tls_ciphers || undefined,
         },
-        connectionTimeout: 8_000,
-        greetingTimeout: 6_000,
-        socketTimeout: 10_000,
+        connectionTimeout: 15_000,
+        greetingTimeout: 12_000,
+        socketTimeout: 20_000,
     };
 }
 
