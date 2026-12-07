@@ -145,9 +145,29 @@ export async function testUnsavedSmtpConnection({ host, port, username, password
         String(password || "")
     );
 
-    const transporter = nodemailer.createTransport(config);
+    let transporter = nodemailer.createTransport(config);
     try {
-        await transporter.verify();
+        try {
+            await transporter.verify();
+        } catch (firstErr) {
+            const msg = String(firstErr?.message || "").toLowerCase();
+            const isTimeout = msg.includes("timeout") || msg.includes("etimedout") || msg.includes("greeting");
+            if (!isTimeout || portNum !== 587) throw firstErr;
+            try { transporter.close(); } catch (_) {}
+            const fallbackConfig = await buildTransportConfig(
+                {
+                    host: String(host || "").trim(),
+                    port: 465,
+                    username: String(username || "").trim(),
+                    secure: true,
+                    tls_ciphers: tlsCiphers || null,
+                    auth_type: "smtp",
+                },
+                String(password || "")
+            );
+            transporter = nodemailer.createTransport(fallbackConfig);
+            await transporter.verify();
+        }
         return { ok: true, message: "SMTP connection verified successfully" };
     } catch (err) {
         return { ok: false, error: err.message || "Failed to verify SMTP connection" };
