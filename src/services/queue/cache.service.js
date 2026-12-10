@@ -22,8 +22,25 @@ export function getCacheMetrics() {
     };
 }
 
-export async function cacheGet(key) {
+const LEGAL_SUFFIX_RE = /\b(inc|incorporated|llc|ltd|limited|pvt|private|corp|corporation|co|company|gmbh|plc|llp)\b/g;
+
+function usableRedis() {
     const redis = getRedis();
+    if (!redis || redis.status === "end" || redis.status === "close") return null;
+    return redis;
+}
+
+export function normalizeCompanyCacheSlug(companyName = "") {
+    const cleaned = String(companyName || "")
+        .toLowerCase()
+        .replace(LEGAL_SUFFIX_RE, " ")
+        .replace(/[^a-z0-9]+/g, "");
+    if (!cleaned || cleaned === "unknownorganization" || cleaned.length < 2) return "";
+    return cleaned;
+}
+
+export async function cacheGet(key) {
+    const redis = usableRedis();
     if (!redis) {
         metrics.misses += 1;
         return null;
@@ -45,7 +62,7 @@ export async function cacheGet(key) {
 }
 
 export async function cacheSet(key, value, ttl = ttlSeconds()) {
-    const redis = getRedis();
+    const redis = usableRedis();
     if (!redis) return false;
     try {
         await redis.set(key, JSON.stringify(value), "EX", ttl);
@@ -59,7 +76,7 @@ export async function cacheSet(key, value, ttl = ttlSeconds()) {
 }
 
 export async function cacheDel(key) {
-    const redis = getRedis();
+    const redis = usableRedis();
     if (!redis) return false;
     try {
         await redis.del(key);
@@ -72,7 +89,7 @@ export async function cacheDel(key) {
 }
 
 export async function acquireLock(name, ttlMs = 30000) {
-    const redis = getRedis();
+    const redis = usableRedis();
     if (!redis) return "memory";
     try {
         const token = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -85,7 +102,7 @@ export async function acquireLock(name, ttlMs = 30000) {
 }
 
 export async function releaseLock(name, token) {
-    const redis = getRedis();
+    const redis = usableRedis();
     if (!redis || !token || token === "memory") return;
     const key = CACHE_KEYS.LOCK(name);
     try {
@@ -104,20 +121,41 @@ export async function withCycleLock(name, ttlMs, fn) {
     }
 }
 
-export async function getCachedResearch(domain, orgId) {
-    if (!domain || !orgId) return null;
-    const payload = await cacheGet(CACHE_KEYS.RESEARCH(orgId, domain));
-    if (!payload || payload.schemaVersion !== RESEARCH_CACHE_SCHEMA) return null;
-    return payload.research || null;
+function researchCacheKeys(domain, orgId, companyName = "") {
+    const keys = [];
+    const org = Number(orgId || 0);
+    if (domain && org) keys.push(CACHE_KEYS.RESEARCH(org, domain));
+    if (domain) keys.push(CACHE_KEYS.RESEARCH_GLOBAL(domain));
+    const slug = normalizeCompanyCacheSlug(companyName);
+    if (slug) {
+        if (org) keys.push(CACHE_KEYS.RESEARCH(org, `name:${slug}`));
+        keys.push(CACHE_KEYS.RESEARCH_GLOBAL(`name:${slug}`));
+    }
+    return [...new Set(keys)];
 }
 
-export async function setCachedResearch(domain, research, orgId) {
-    if (!domain || !research || !orgId) return false;
-    return cacheSet(CACHE_KEYS.RESEARCH(orgId, domain), {
+export async function getCachedResearch(domain, orgId, companyName = "") {
+    const keys = researchCacheKeys(domain, orgId, companyName);
+    for (const key of keys) {
+        const payload = await cacheGet(key);
+        if (payload?.schemaVersion === RESEARCH_CACHE_SCHEMA && payload?.research) {
+            return payload.research;
+        }
+    }
+    return null;
+}
+
+export async function setCachedResearch(domain, research, orgId, companyName = "") {
+    if (!research || (!domain && !companyName && !research.company)) return false;
+    const keys = researchCacheKeys(domain, orgId, companyName || research.company || "");
+    if (!keys.length) return false;
+    const payload = {
         schemaVersion: RESEARCH_CACHE_SCHEMA,
         research,
         cachedAt: new Date().toISOString(),
-    });
+    };
+    const results = await Promise.all(keys.map((key) => cacheSet(key, payload)));
+    return results.some(Boolean);
 }
 
 export async function invalidateResearch(domain, orgId) {

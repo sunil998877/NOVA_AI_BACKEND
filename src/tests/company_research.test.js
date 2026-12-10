@@ -4,7 +4,7 @@ import http from "node:http";
 import { extractPageFacts, fetchHtml, isBlockedAddress } from "../services/ase/companyWebsite.service.js";
 import { cleanDomain, heuristicResearch, isUsableResearchProfile, resolveResearchDomain } from "../services/ase/companyResearch.service.js";
 import { isGroundedResearch, stripSignoff } from "../services/ase/cadence/cadenceEmailDrafter.js";
-import { companyCoreTokens, siteMatchesCompany } from "../modules/intelligence/services/research.service.js";
+import { companyCoreTokens, peekCompanyResearch, rememberCompanyResearch, siteMatchesCompany } from "../modules/intelligence/services/research.service.js";
 
 const HOME = `<!doctype html><html><head>
 <title>Acme Cold Chain &amp; Logistics</title>
@@ -68,6 +68,24 @@ describe("company website extraction", () => {
         assert.equal(siteMatchesCompany("HCL Technologies", { url: "https://www.hcltech.com/", title: "HCLTech | Supercharging Progress" }), true);
         assert.equal(siteMatchesCompany("HCL Technologies", { url: "https://www.parked-domain.com/", title: "Buy this domain" }), false);
         assert.equal(siteMatchesCompany("Acme Logistics", { url: "https://acme.in/", title: "Welcome", siteName: "Acme" }), true);
+    });
+
+    test("grounded research cache is shared across orgs and resolves by company name without domain", () => {
+        const page = extractPageFacts(HOME, "https://acme-shared-cache.in/");
+        const profile = heuristicResearch({
+            effectiveCompany: "Acme Shared Cold Chain Pvt Ltd",
+            effectiveDomain: "acme-shared-cache.in",
+            sitePages: [page],
+        });
+        assert.equal(isGroundedResearch(profile), true);
+
+        rememberCompanyResearch("acme-shared-cache.in", "Acme Shared Cold Chain Pvt Ltd", profile, 1);
+
+        const crossOrgByDomain = peekCompanyResearch("acme-shared-cache.in", "Acme Shared Cold Chain", 2);
+        assert.equal(crossOrgByDomain?.summary, profile.summary);
+
+        const crossOrgByNameOnly = peekCompanyResearch(null, "Acme Shared Cold Chain Inc", 3);
+        assert.equal(crossOrgByNameOnly?.summary, profile.summary);
     });
 });
 

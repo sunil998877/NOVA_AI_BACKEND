@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { resolveRedisConfig } from "../config/env.js";
 import { redactRedisUrl, isRedisConfigured, shouldEnqueueToRedis } from "../config/redis.js";
 import { CACHE_KEYS, JOB_NAMES, QUEUE_NAMES, RESEARCH_CACHE_SCHEMA } from "../services/queue/queue.constants.js";
-import { cacheGet, getCacheMetrics } from "../services/queue/cache.service.js";
+import { cacheGet, getCacheMetrics, normalizeCompanyCacheSlug } from "../services/queue/cache.service.js";
 import { jobQueue } from "../services/ase/jobQueue.service.js";
 import { processAseActionJob } from "../services/queue/processors/aseAction.processor.js";
 
@@ -77,6 +77,10 @@ test("queue names and job ids stay stable", () => {
     assert.equal(JOB_NAMES.RESEARCH_COMPANY, "research_company");
     assert.equal(CACHE_KEYS.RESEARCH(7, "acme.com"), "company:research:7:acme.com");
     assert.notEqual(CACHE_KEYS.RESEARCH(7, "acme.com"), CACHE_KEYS.RESEARCH(8, "acme.com"));
+    assert.equal(CACHE_KEYS.RESEARCH_GLOBAL("acme.com"), "company:research:global:acme.com");
+    assert.equal(CACHE_KEYS.DECISION(7, 42, "v1"), "lead:decision:7:42:v1");
+    assert.equal(normalizeCompanyCacheSlug("Acme Cold Chain Pvt. Ltd."), "acmecoldchain");
+    assert.equal(normalizeCompanyCacheSlug("Unknown organization"), "");
     assert.equal(CACHE_KEYS.PROFILE(1, "acme"), "company:profile:1:acme");
     assert.equal(RESEARCH_CACHE_SCHEMA, 3);
 });

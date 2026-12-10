@@ -122,7 +122,7 @@ export async function processCompanyResearchJob(job) {
     }
 
     const domain = cleanDomain(lead.email ? lead.email.split("@")[1] : null) || cleanDomain(research.domain);
-    await setCachedResearch(domain, research, orgId);
+    await setCachedResearch(domain, research, orgId, lead.company || research.company || "");
     const reused = await reuseResearchForDomain(lead, research);
 
     const queued = await enqueueEmailPersonalizationJob(lead, research);

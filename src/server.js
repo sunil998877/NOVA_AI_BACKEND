@@ -15,7 +15,7 @@ import { aseScheduler } from "./services/ase/scheduler.service.js";
 import { ensureMlService, stopMlService } from "./services/ase/brain/mlServiceProcess.js";
 import { emailReplyListener } from "./services/ase/emailReplyListener.service.js";
 import { followUpScheduler } from "./services/followup/followUpScheduler.service.js";
-import { shouldRunQueueWorkers } from "./config/redis.js";
+import { getRedis, isRedisConfigured, shouldRunQueueWorkers } from "./config/redis.js";
 import { startQueueWorkers, stopQueueWorkers } from "./workers/queue.worker.js";
 import { closeQueues } from "./services/queue/queue.registry.js";
 import { jobQueue } from "./services/ase/jobQueue.service.js";
@@ -66,6 +66,9 @@ const startServer = () => {
 
     connectDb()
         .then(async () => {
+            if (isRedisConfigured()) {
+                getRedis();
+            }
             await mlReady;
             aseScheduler.start();
             emailReplyListener.start();

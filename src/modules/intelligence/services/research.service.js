@@ -78,9 +78,32 @@ export function isGroundedResearch(research) {
     return hasSources && GROUNDED_QUALITY.has(String(research.qualityStatus || "").toUpperCase());
 }
 
+function normalizeCompanyKey(companyName = "") {
+    const tokens = companyCoreTokens(companyName).join("");
+    if (!tokens || tokens === "unknownorganization") return "";
+    return tokens;
+}
+
 function cacheKey(domain, companyName, orgId) {
-    const subject = cleanDomain(domain) || `name:${String(companyName || "").trim().toLowerCase()}`;
+    const subject = cleanDomain(domain)
+        || `name:${normalizeCompanyKey(companyName) || String(companyName || "").trim().toLowerCase()}`;
     return `${Number(orgId) || 0}:${subject}`;
+}
+
+function candidateMemoryKeys(domain, companyName = "", orgId = 0) {
+    const keys = [];
+    const org = Number(orgId) || 0;
+    const cleanedDomain = cleanDomain(domain);
+    const nameKey = normalizeCompanyKey(companyName);
+    if (cleanedDomain) {
+        if (org) keys.push(`${org}:${cleanedDomain}`);
+        keys.push(`0:${cleanedDomain}`);
+    }
+    if (nameKey) {
+        if (org) keys.push(`${org}:name:${nameKey}`);
+        keys.push(`0:name:${nameKey}`);
+    }
+    return [...new Set(keys)];
 }
 
 function resolveOrgId(options = {}) {
@@ -173,22 +196,27 @@ function buildProfile(context, extras = {}) {
 }
 
 export function peekCompanyResearch(domain, companyName = "", orgId = 0) {
-    const key = cacheKey(domain, companyName, orgId);
-    const hit = researchCache.get(key);
-    if (!hit || hit.expires <= Date.now()) return null;
-    if (!isGroundedResearch(hit.research)) return null;
-    return hit.research;
+    for (const key of candidateMemoryKeys(domain, companyName, orgId)) {
+        const hit = researchCache.get(key);
+        if (!hit || hit.expires <= Date.now()) continue;
+        if (isGroundedResearch(hit.research)) return hit.research;
+    }
+    return null;
 }
 
 export function rememberCompanyResearch(domain, companyName, research, orgId = 0) {
     if (!isGroundedResearch(research)) return;
-    researchCache.set(cacheKey(domain, companyName, orgId), {
+    const effectiveDomain = cleanDomain(domain) || cleanDomain(research?.domain);
+    const targetCompany = companyName || research?.company || "";
+    const entry = {
         expires: Date.now() + CACHE_MS,
         research,
-    });
-    const normalized = cleanDomain(domain);
-    if (normalized && orgId) {
-        setCachedResearch(normalized, research, orgId).catch(() => {});
+    };
+    for (const key of candidateMemoryKeys(effectiveDomain, targetCompany, orgId)) {
+        researchCache.set(key, entry);
+    }
+    if (effectiveDomain || normalizeCompanyKey(targetCompany)) {
+        setCachedResearch(effectiveDomain, research, orgId, targetCompany).catch(() => {});
     }
 }
 
@@ -214,8 +242,8 @@ export async function loadCompanyContext(companyName, { domain = null, leadInfo 
     });
     const effectiveCompany = rawCompany || (effectiveDomain ? effectiveDomain.split(".")[0] : "Unknown organization");
     let cachedResearch = peekCompanyResearch(effectiveDomain, effectiveCompany, orgId);
-    if (!cachedResearch && effectiveDomain && orgId) {
-        cachedResearch = await getCachedResearch(effectiveDomain, orgId);
+    if (!cachedResearch && (effectiveDomain || (effectiveCompany && effectiveCompany !== "Unknown organization"))) {
+        cachedResearch = await getCachedResearch(effectiveDomain, orgId, effectiveCompany);
         if (!isGroundedResearch(cachedResearch)) cachedResearch = null;
         if (cachedResearch) {
             rememberCompanyResearch(effectiveDomain, effectiveCompany, cachedResearch, orgId);
@@ -251,7 +279,7 @@ async function lookupCompanyWithOpenAi(context) {
     }
     const response = await createChatCompletion(client, {
         role: "research",
-        reasoningEffort: "medium",
+        reasoningEffort: "low",
         temperature: 0.2,
         responseFormat: { type: "json_object" },
         messages: [
@@ -315,7 +343,7 @@ async function summarizeSiteWithOpenAi(context) {
     ].filter(Boolean).join("\n")).join("\n\n").slice(0, 6000);
     const response = await createChatCompletion(client, {
         role: "research",
-        reasoningEffort: "medium",
+        reasoningEffort: "low",
         temperature: 0.2,
         responseFormat: { type: "json_object" },
         messages: [
@@ -565,7 +593,7 @@ export async function researchCompany(companyName, options = {}) {
     const context = await loadCompanyContext(companyName, contextOptions);
     if (context.cachedResearch && !options.force) return context.cachedResearch;
 
-    const key = cacheKey(context.effectiveDomain, context.effectiveCompany, context.orgId);
+    const key = cacheKey(context.effectiveDomain, context.effectiveCompany, 0);
     if (researchInflight.has(key)) return researchInflight.get(key);
 
     const initialDomain = context.effectiveDomain;

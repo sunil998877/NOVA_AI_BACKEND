@@ -95,7 +95,7 @@ export async function analyzeWithOpenAi(client, { company, domain, evidencePages
 
     const response = await createChatCompletion(client, {
         role: "research",
-        reasoningEffort: "medium",
+        reasoningEffort: "low",
         temperature: 0,
         responseFormat: { type: "json_object" },
         messages: [
