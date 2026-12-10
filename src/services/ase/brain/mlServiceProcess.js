@@ -29,7 +29,9 @@ function startChild() {
     if (child || shuttingDown) return;
     const port = new URL(serviceBase()).port || "8091";
     const args = ["-m", "uvicorn", "ml_service.main:app", "--host", "127.0.0.1", "--port", port];
-    if (env.nodeEnv !== "production") args.push("--reload");
+    if (env.nodeEnv !== "production" && !process.env.RENDER) {
+        args.push("--reload", "--reload-dir", "ml_service");
+    }
     child = spawn(
         "python",
         args,

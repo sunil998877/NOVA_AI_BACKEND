@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from ml_service.features import FEATURE_NAMES, FEATURE_SCHEMA_VERSION, scale_vector
 from ml_service.train_heads import conversion_target, teacher_action
@@ -49,6 +50,33 @@ class FeatureContractTests(unittest.TestCase):
             "email_opens": 0,
             "engagement_score": 10,
         }), 1)
+
+    def test_load_models_retrains_on_sklearn_pickle_mismatch(self):
+        import ml_service.main as ml_main
+
+        load_calls = {"count": 0}
+        retrained = {"count": 0}
+        sentinel_model = object()
+        sentinel_session = object()
+
+        def fake_joblib_load(_path):
+            load_calls["count"] += 1
+            if load_calls["count"] == 1:
+                raise TypeError("__cinit__() takes exactly 4 positional arguments (3 given)")
+            return sentinel_model
+
+        def fake_train_and_save():
+            retrained["count"] += 1
+
+        with patch.object(ml_main.joblib, "load", side_effect=fake_joblib_load), \
+             patch.object(ml_main, "train_and_save", side_effect=fake_train_and_save), \
+             patch.object(ml_main.ort, "InferenceSession", return_value=sentinel_session):
+            ml_main.load_models()
+
+        self.assertEqual(retrained["count"], 1)
+        self.assertIs(ml_main.delay_model, sentinel_model)
+        self.assertIs(ml_main.conversion_model, sentinel_model)
+        self.assertIs(ml_main.session, sentinel_session)
 
 if __name__ == "__main__":
     unittest.main()

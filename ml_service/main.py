@@ -1,9 +1,11 @@
 import json
+import warnings
 from pathlib import Path
 
 import joblib
 import numpy as np
 import onnxruntime as ort
+from sklearn.exceptions import InconsistentVersionWarning
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException
@@ -51,9 +53,19 @@ def load_models():
     if not DELAY_PATH.exists() or not CONVERSION_PATH.exists():
         train_and_save()
         metadata = json.loads(META_PATH.read_text(encoding="utf-8"))
-    session = ort.InferenceSession(str(ONNX_PATH), providers=["CPUExecutionProvider"])
-    delay_model = joblib.load(DELAY_PATH)
-    conversion_model = joblib.load(CONVERSION_PATH)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", InconsistentVersionWarning)
+            delay_model = joblib.load(DELAY_PATH)
+            conversion_model = joblib.load(CONVERSION_PATH)
+        session = ort.InferenceSession(str(ONNX_PATH), providers=["CPUExecutionProvider"])
+    except Exception as exc:
+        print(f"[ml_service] Model load mismatch/failure ({exc}); retraining artifacts for current runtime...")
+        train_and_save()
+        metadata = json.loads(META_PATH.read_text(encoding="utf-8"))
+        delay_model = joblib.load(DELAY_PATH)
+        conversion_model = joblib.load(CONVERSION_PATH)
+        session = ort.InferenceSession(str(ONNX_PATH), providers=["CPUExecutionProvider"])
     evaluation = json.loads(EVAL_PATH.read_text(encoding="utf-8")) if EVAL_PATH.exists() else {}
 
 def class_probabilities(vector: np.ndarray) -> dict:
