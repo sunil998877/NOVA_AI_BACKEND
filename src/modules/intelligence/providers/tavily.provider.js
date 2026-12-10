@@ -235,14 +235,9 @@ export async function tavilyExtract(urls, options = {}) {
 
 export async function gatherCompanyEvidence({ company, domain = "" }, options = {}) {
     const queries = buildCompanyQueries(company, domain);
-    const searchBatches = [];
-    for (let i = 0; i < queries.length; i += 2) {
-        const chunk = queries.slice(i, i + 2);
-        const batch = await Promise.all(
-            chunk.map((q) => tavilySearch(q, { ...options, maxResults: 4 }).catch(() => []))
-        );
-        searchBatches.push(...batch);
-    }
+    const searchBatches = await Promise.all(
+        queries.map((q) => tavilySearch(q, { ...options, maxResults: 4 }).catch(() => []))
+    );
 
     const byUrl = new Map();
     for (const batch of searchBatches) {
@@ -278,10 +273,10 @@ export async function gatherCompanyEvidence({ company, domain = "" }, options = 
         }
     }
 
-    const prioritizedUrls = candidates
-        .filter((c) => !c.raw_content)
-        .slice(0, 6)
-        .map((c) => c.url);
+    const withRawCount = candidates.slice(0, 6).filter((c) => String(c.raw_content || "").trim().length > 200).length;
+    const prioritizedUrls = withRawCount < 3
+        ? candidates.filter((c) => !c.raw_content).slice(0, 4).map((c) => c.url)
+        : [];
     const extracted = prioritizedUrls.length ? await tavilyExtract(prioritizedUrls, options).catch(() => []) : [];
     const extractMap = new Map(
         extracted.map((item) => [String(item?.url || "").trim(), String(item?.raw_content || item?.content || "").trim()])

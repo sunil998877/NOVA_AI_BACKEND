@@ -200,7 +200,7 @@ async function generateWithModel(client, context, strategy, feedback, attempt) {
         : buildUserPrompt({ ...context, strategy, feedback });
     const completion = await createChatCompletion(client, {
         role: "main",
-        reasoningEffort: "medium",
+        reasoningEffort: attempt === 0 ? "low" : "medium",
         temperature: style === "professional"
             ? Math.min(0.75 + attempt * 0.05, 0.9)
             : Math.min(0.65 + attempt * 0.08, 0.9),
@@ -241,17 +241,28 @@ async function evaluateCandidate(draft, context, strategy, generator, options = 
         capabilitiesUsed: draft.capabilitiesUsed,
         stage: strategy.stage,
     });
-    const quality = options.skipModelScoring
-        ? scoreEmail({ ...draft, greeting, subject: cleaned.subject, text: cleaned.text }, { ...context, strategy, emailStyle: style })
-        : await scoreEmailWithOpenAi(
+    const baseQuality = scoreEmail({ ...draft, greeting, subject: cleaned.subject, text: cleaned.text }, { ...context, strategy, emailStyle: style });
+    const baseRetryIssues = [
+        ...baseQuality.conversationIssues.filter((issue) => CONVERSATION_BLOCKERS.has(issue)),
+        ...similarity.issues.filter((issue) => SIMILARITY_RETRY_ISSUES.has(issue)),
+    ];
+    const needsModelScoring = !options.skipModelScoring
+        && baseQuality.hardGate.passed
+        && !baseRetryIssues.length
+        && (baseQuality.score < MIN_AUTO_SEND_SCORE || process.env.ASE_FORCE_MODEL_SCORING === "true");
+    const quality = needsModelScoring
+        ? await scoreEmailWithOpenAi(
             { ...draft, greeting, subject: cleaned.subject, text: cleaned.text },
             { ...context, strategy, emailStyle: style },
             { client: options.client || null }
-        );
-    const retryIssues = [
-        ...quality.conversationIssues.filter((issue) => CONVERSATION_BLOCKERS.has(issue)),
-        ...similarity.issues.filter((issue) => SIMILARITY_RETRY_ISSUES.has(issue)),
-    ];
+        )
+        : baseQuality;
+    const retryIssues = quality === baseQuality
+        ? baseRetryIssues
+        : [
+            ...quality.conversationIssues.filter((issue) => CONVERSATION_BLOCKERS.has(issue)),
+            ...similarity.issues.filter((issue) => SIMILARITY_RETRY_ISSUES.has(issue)),
+        ];
     const acceptable = quality.hardGate.passed && quality.score >= MIN_ACCEPTABLE_SCORE && !retryIssues.length && !draft.needsHumanInput?.length;
     return { draft: { ...draft, greeting, style }, email: cleaned, quality, similarity, strategy, generator, retryIssues, acceptable };
 }

@@ -18,6 +18,8 @@ export const JOB_NAMES = Object.freeze({
 
 export const CACHE_KEYS = Object.freeze({
     RESEARCH: (orgId, domain) => `company:research:${orgId}:${domain}`,
+    RESEARCH_GLOBAL: (subject) => `company:research:global:${subject}`,
+    DECISION: (orgId, leadId, version) => `lead:decision:${orgId}:${leadId}:${version}`,
     PROFILE: (orgId, companyId) => `company:profile:${orgId}:${companyId}`,
     CAMPAIGN: (campaignId) => `campaign:config:${campaignId}`,
     LOCK: (name) => `lock:${name}`,

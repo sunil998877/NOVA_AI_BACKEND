@@ -25,7 +25,7 @@ export function getModelConfig(role = "main") {
     }
     if (role === "research") {
         const model = String(process.env.ASE_RESEARCH_MODEL || process.env.OPENAI_MODEL || cfg.researchModel || "gpt-6.2-sol").trim();
-        return { model, reasoningEffort: "medium" };
+        return { model, reasoningEffort: "low" };
     }
     const model = String(process.env.OPENAI_MODEL || process.env.ASE_EMAIL_MODEL || cfg.model || "gpt-6.2-sol").trim();
     return { model, reasoningEffort: "medium" };

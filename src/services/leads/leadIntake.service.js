@@ -268,6 +268,13 @@ async function ingestLockedLead(data, {
             return { status: "skipped", reason: "duplicate", lead: existing };
         }
 
+        const companyChanged = Boolean(
+            data.company
+            && String(data.company).trim().toLowerCase() !== String(existing.company || "").trim().toLowerCase()
+        );
+        const existingMeta = typeof existing.metadata === "string"
+            ? (() => { try { return JSON.parse(existing.metadata); } catch { return {}; } })()
+            : (existing.metadata || {});
         const mergedTags = [...new Set([...(existing.tags || []), ...data.tags])];
         const updated = await Lead.updateById(
             existing.id,
@@ -285,7 +292,15 @@ async function ingestLockedLead(data, {
                 whatsapp_number: data.whatsapp_number ?? existing.whatsapp_number,
                 tags: mergedTags,
                 external_id: data.externalId ?? existing.external_id,
-                metadata: { ...(existing.metadata || {}), ...data.metadata },
+                metadata: {
+                    ...existingMeta,
+                    ...data.metadata,
+                    ...(companyChanged ? {
+                        company_research: null,
+                        company_research_status: "pending",
+                        ...(existingMeta?.outreach_email?.sent_at ? {} : { outreach_email: null, outreach_status: "writing" }),
+                    } : {}),
+                },
                 segment_attributes: { ...(existing.segment_attributes || {}), ...data.segment_attributes },
             },
             organizationId
@@ -300,6 +315,10 @@ async function ingestLockedLead(data, {
             status: "MERGED",
             payload: { email: data.email, updatedFields: Object.keys(data) },
         });
+
+        if (companyChanged && !isSuppressed && updated?.company) {
+            enqueueLeadCompanyResearch({ ...updated, organization_id: organizationId, user_id: userId });
+        }
 
         const cadence = isSuppressed
             ? { enrolled: false, reason: "SUPPRESSED", lead: updated }

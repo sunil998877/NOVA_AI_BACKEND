@@ -167,10 +167,19 @@ export const updateLead = asyncHandler(async (req, res) => {
     }
     const newStatus = updates.status;
 
-    if (updates.metadata && typeof updates.metadata === "object") {
+    const companyChanged = updates.company !== undefined
+        && String(updates.company || "").trim().length > 0
+        && String(updates.company || "").trim().toLowerCase() !== String(lead.company || "").trim().toLowerCase();
+
+    if ((updates.metadata && typeof updates.metadata === "object") || companyChanged) {
         updates.metadata = {
             ...(lead.metadata || {}),
-            ...updates.metadata,
+            ...(updates.metadata && typeof updates.metadata === "object" ? updates.metadata : {}),
+            ...(companyChanged ? {
+                company_research: null,
+                company_research_status: "pending",
+                ...(lead.metadata?.outreach_email?.sent_at ? {} : { outreach_email: null, outreach_status: "writing" }),
+            } : {}),
         };
     }
 
@@ -235,6 +244,10 @@ export const updateLead = asyncHandler(async (req, res) => {
             event_type: "REP_ASSIGNED",
             payload: { repId: updates.assigned_rep_id },
         });
+    }
+
+    if (companyChanged && !markDnc && updated?.company) {
+        enqueueLeadCompanyResearch(updated);
     }
 
     return res.status(200).json({ data: updated });

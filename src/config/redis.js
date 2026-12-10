@@ -74,20 +74,23 @@ function attachClient(client, kind) {
 }
 
 export function createRedisConnection(kind = "shared") {
+    if (typeof process.env.NODE_TEST_CONTEXT !== "undefined") return null;
     const options = redisConnectionOptions(kind);
     if (!options) return null;
+    const isCache = kind === "cache";
     const client = new Redis({
         host: options.host,
         port: options.port,
         username: options.username,
         password: options.password,
-        maxRetriesPerRequest: options.maxRetriesPerRequest,
+        maxRetriesPerRequest: isCache ? 1 : options.maxRetriesPerRequest,
         enableReadyCheck: options.enableReadyCheck,
         connectTimeout: options.connectTimeout,
+        ...(isCache ? { commandTimeout: 3000 } : {}),
         family: options.family,
         tls: options.tls,
-        lazyConnect: true,
-        enableOfflineQueue: false,
+        lazyConnect: false,
+        enableOfflineQueue: true,
         connectionName: `nova-${kind}`,
         retryStrategy(times) {
             if (/ENOTFOUND|EAI_FAIL/i.test(lastError || "")) {
