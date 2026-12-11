@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   LEAD_DETAIL_TAB_IDS,
+  buildFollowUpDisplayState,
   normalizeLeadDetailTab,
   shouldRefreshFollowUpPause,
   shouldRefreshLeadOutreach,
@@ -195,6 +196,84 @@ test("LeadCadenceCard removes inline email editor and AseLeadDetail keeps separa
   assert.match(manageSource, /regenerateOpenCadenceEmail/);
   assert.match(manageSource, /saveOpenCadenceEmailDraft/);
   assert.match(manageSource, /approveAndSendOpenCadenceEmail/);
+
+  const followUpControllerSource = readFileSync(new URL("../controllers/FollowUp/followUp.controller.js", import.meta.url), "utf8");
+  const schedulerSource = readFileSync(new URL("../services/ase/scheduler.service.js", import.meta.url), "utf8");
+  assert.match(followUpControllerSource, /getLeadCadence/);
+  assert.match(schedulerSource, /CadenceEnrollment\.findOpenByLead/);
+  assert.match(followUpSource, /buildFollowUpDisplayState/);
+  assert.match(followUpSource, /cadenceApi/);
+  assert.match(followUpSource, /CadenceEnrollDialog/);
+});
+
+test("buildFollowUpDisplayState keeps standard 5-step follow-up when no phone and switches to cadence follow-up when cadence or phone exists", () => {
+  const emailOnlyLead = { id: 10, email: "a@example.com", phone: null };
+  const standardState = buildFollowUpDisplayState({
+    lead: emailOnlyLead,
+    journey: { enrollments: [{ id: 1, status: "active" }], tasks: [{ id: 5, step_number: 1, status: "SCHEDULED" }] },
+    cadence: null,
+  });
+  assert.equal(standardState.mode, "standard");
+  assert.equal(standardState.tasks.length, 1);
+
+  const phoneLeadNoEnroll = { id: 11, email: "b@example.com", phone: "+919876543210" };
+  const pendingCadenceState = buildFollowUpDisplayState({
+    lead: phoneLeadNoEnroll,
+    journey: { enrollments: [], tasks: [] },
+    cadence: null,
+  });
+  assert.equal(pendingCadenceState.mode, "cadence");
+  assert.equal(pendingCadenceState.enrollment, null);
+  assert.equal(pendingCadenceState.items.length, 5);
+  assert.equal(pendingCadenceState.items[0].day, 3);
+  assert.equal(pendingCadenceState.items[0].status, "PLANNED");
+
+  const activeCadenceState = buildFollowUpDisplayState({
+    lead: phoneLeadNoEnroll,
+    journey: { enrollments: [], tasks: [] },
+    cadence: {
+      open: true,
+      timezone: "Asia/Kolkata",
+      policy: {
+        name: "Default smart cadence",
+        settings: {
+          followUpSteps: [
+            { key: "day3_email", day: 3, action: "EMAIL", purpose: "VALUE" },
+            { key: "day5_call", day: 5, action: "CALL", purpose: "FOLLOW_UP_CALL" },
+          ],
+        },
+      },
+      enrollment: { id: 22, status: "ACTIVE", started_at: "2026-12-10T06:00:00.000Z" },
+      steps: [
+        {
+          id: 1,
+          step_key: "call:1",
+          action: "CALL",
+          purpose: "FIRST_CALL",
+          status: "DONE",
+          completed_at: "2026-12-10T06:05:00.000Z",
+        },
+        {
+          id: 2,
+          step_key: "email:missed_call",
+          action: "EMAIL",
+          purpose: "MISSED_CALL",
+          status: "PENDING_APPROVAL",
+          due_at: "2026-12-11T06:30:00.000Z",
+          draft: { subject: "Following up", text: "Hi there" },
+        },
+      ],
+    },
+  });
+  assert.equal(activeCadenceState.mode, "cadence");
+  assert.equal(activeCadenceState.totalCount, 4);
+  assert.equal(activeCadenceState.doneCount, 1);
+  assert.equal(activeCadenceState.remainingCount, 3);
+  assert.equal(activeCadenceState.nextItem?.stepKey, "email:missed_call");
+  assert.equal(activeCadenceState.lastDoneItem?.stepKey, "call:1");
+  assert.equal(activeCadenceState.items[1].draft?.subject, "Following up");
+  assert.equal(activeCadenceState.items[2].title, "Day 3: Value email");
+  assert.equal(activeCadenceState.items[2].status, "PLANNED");
 });
 
 test("all created and modified files contain zero comments", () => {
@@ -206,6 +285,8 @@ test("all created and modified files contain zero comments", () => {
     "../services/ase/cadence/cadenceEmailDrafter.js",
     "../services/ase/cadence/cadence.service.js",
     "../controllers/Lead/manage.controller.js",
+    "../controllers/FollowUp/followUp.controller.js",
+    "../services/ase/scheduler.service.js",
     "../services/ase/emailEngine/salesEmailEngine.service.js",
     "../services/ase/emailEngine/emailScoring.js",
     "../config/migrations.js",
