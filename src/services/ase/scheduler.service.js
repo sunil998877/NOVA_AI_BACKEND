@@ -3,6 +3,7 @@ import { LeadEvent } from "../../models/lead-event.model.js";
 import { AseExecution } from "../../models/ase-execution.model.js";
 import { Callback } from "../../models/callback.model.js";
 import { Call } from "../../models/call.model.js";
+import { CadenceEnrollment } from "../../models/ase-cadence.model.js";
 import { emailAdapter } from "./adapters/email.adapter.js";
 import { voiceAdapter } from "./adapters/voice.adapter.js";
 import { normalizeChannelOutcome, ASE_OUTCOMES } from "./outcomeNormalizer.service.js";
@@ -606,13 +607,16 @@ class AseScheduler {
                 const stateTransition = transitionLeadState(workingLead.status, "EMAIL_SENT");
                 const nextStatus = stateTransition.nextState;
 
-                const enrolled = await followUpEngine.enrollLead(workingLead, {
-                    sentAt: new Date(),
-                    subject: result.metadata?.subject,
-                    messageId: result.metadata?.messageId,
-                    research: result.metadata?.research,
-                    mailId: result.metadata?.mailId,
-                }).catch(() => null);
+                const openCadence = await CadenceEnrollment.findOpenByLead(orgId, workingLead.id).catch(() => null);
+                const enrolled = openCadence
+                    ? null
+                    : await followUpEngine.enrollLead(workingLead, {
+                        sentAt: new Date(),
+                        subject: result.metadata?.subject,
+                        messageId: result.metadata?.messageId,
+                        research: result.metadata?.research,
+                        mailId: result.metadata?.mailId,
+                    }).catch(() => null);
                 const firstFollowUpAt = enrolled?.tasks?.[0]?.scheduled_at
                     ? new Date(enrolled.tasks[0].scheduled_at)
                     : new Date(Date.now() + 2 * 24 * 60 * 60 * 1000);

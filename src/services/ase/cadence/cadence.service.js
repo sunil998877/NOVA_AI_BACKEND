@@ -26,7 +26,14 @@ import { addQueueJob, getQueue } from "../../queue/queue.registry.js";
 import { JOB_NAMES, QUEUE_NAMES } from "../../queue/queue.constants.js";
 import { shouldEnqueueToRedis } from "../../../config/redis.js";
 import { bodyToHtml } from "../../../utils/outreachEmail.js";
-import { draftCadenceEmail, isConnectedCallOutcome } from "./cadenceEmailDrafter.js";
+import { getOpenAiClient } from "../../../controllers/OpenAI/client.js";
+import { recordSentOutreach } from "../emailEngine/salesEmailEngine.service.js";
+import {
+    draftCadenceEmail,
+    enrichCadenceDraftScores,
+    isConnectedCallOutcome,
+    toOutreachEmailFromCadenceDraft,
+} from "./cadenceEmailDrafter.js";
 import { stopCadenceForLead } from "./cadenceHalt.js";
 import { conversationFromCall } from "../callbackCall.service.js";
 import { extractCallTranscript } from "../outcomeNormalizer.service.js";
@@ -65,6 +72,7 @@ import {
 const MAX_STEP_EXECUTION_ATTEMPTS = 3;
 const EMAIL_RETRY_MS = 15 * 60 * 1000;
 const DIRECT_EXECUTE_OVERDUE_MS = 2 * 60 * 1000;
+const SCHEDULED_EMAIL_SYNC_WINDOW_MS = 2 * 60 * 60 * 1000;
 const ML_TIMEOUT_MS = 1500;
 const BOUNCE_PATTERN = /bounce|\b5\.\d\.\d\b|\b55[0-4]\b|user unknown|no such user|mailbox (unavailable|not found)|does not exist|recipient (address )?rejected|invalid recipient/i;
 const BLOCKING_COMPLIANCE = /suppress|do_not_contact|terminal|consent|opt/i;
@@ -286,6 +294,91 @@ async function syncLeadNextAction(orgId, enrollment) {
     }
 }
 
+function shouldSyncScheduledStepToOutreach(step, existingMeta) {
+    if (!existingMeta?.outreach_email?.sent_at) return true;
+    const dueMs = step?.due_at ? new Date(step.due_at).getTime() : NaN;
+    if (!Number.isFinite(dueMs)) return false;
+    return dueMs <= Date.now() + SCHEDULED_EMAIL_SYNC_WINDOW_MS;
+}
+
+async function resolveStepCallOutcome(orgId, enrollment, purpose) {
+    if (!isMissedCallPurpose(purpose)) return null;
+    if (enrollment?.latest_outcome) return enrollment.latest_outcome;
+    const steps = await CadenceStep.listByEnrollment(orgId, enrollment.id).catch(() => []);
+    const lastCall = [...steps].reverse().find((s) => s.action === CADENCE_ACTIONS.CALL && s.result?.result);
+    return lastCall?.result?.result || null;
+}
+
+async function writeCadenceDraftToLead(orgId, leadId, step, draft, options = {}) {
+    const lead = await Lead.findById(leadId, orgId);
+    if (!lead) return null;
+    const existingMeta = typeof lead.metadata === "object" && lead.metadata ? lead.metadata : {};
+    const outreachEmail = toOutreachEmailFromCadenceDraft(draft, step, {
+        previous: existingMeta.outreach_email,
+        ...options,
+    });
+    if (!outreachEmail) return lead;
+    let nextMeta;
+    if (options.sentAt) {
+        const recorded = recordSentOutreach(
+            { ...existingMeta, outreach_status: "ready" },
+            outreachEmail,
+            { sentAt: options.sentAt }
+        );
+        recorded.outreach_email = {
+            ...outreachEmail,
+            ...recorded.outreach_email,
+            sent_at: new Date(options.sentAt).toISOString(),
+        };
+        nextMeta = recorded;
+    } else {
+        nextMeta = {
+            ...existingMeta,
+            outreach_status: "ready",
+            outreach_email: outreachEmail,
+        };
+    }
+    const updated = await Lead.updateById(lead.id, { metadata: nextMeta }, orgId);
+    if (!options.silent) {
+        await audit(orgId, lead.id, "EMAIL_DRAFTED", {
+            cadenceStepId: step?.id || null,
+            stepKey: step?.step_key || null,
+            purpose: step?.purpose || draft?.purpose || null,
+            subject: outreachEmail.subject,
+            qualityScore: outreachEmail.quality_score,
+        }, null, outreachEmail.generation_status);
+    }
+    return updated || { ...lead, metadata: nextMeta };
+}
+
+async function prepareScheduledCadenceEmailDraft(orgId, stepId) {
+    const ctx = await loadStepContext(Number(orgId), Number(stepId));
+    if (!ctx || ctx.step.action !== CADENCE_ACTIONS.EMAIL || ctx.step.status !== STEP_STATUS.SCHEDULED || !ctx.lead) {
+        return null;
+    }
+    const { step, enrollment, lead } = ctx;
+    const existingMeta = typeof lead.metadata === "object" && lead.metadata ? lead.metadata : {};
+    const callOutcome = await resolveStepCallOutcome(orgId, enrollment, step.purpose);
+    if (isMissedCallPurpose(step.purpose) && isConnectedCallOutcome(callOutcome)) {
+        return null;
+    }
+    let draft = (step.draft?.subject && step.draft?.text)
+        ? await enrichCadenceDraftScores(lead, step.draft)
+        : null;
+    if (!draft?.subject || !draft?.text) {
+        const previousBodies = await CadenceStep.listRecentEmailBodies(orgId, enrollment.id);
+        draft = await draftCadenceEmail(lead, { purpose: step.purpose, previousBodies, callOutcome });
+    }
+    await CadenceStep.transition(orgId, step.id, {
+        fromStatuses: [STEP_STATUS.SCHEDULED],
+        patch: { draft },
+    });
+    if (shouldSyncScheduledStepToOutreach(step, existingMeta)) {
+        await writeCadenceDraftToLead(orgId, lead.id, step, draft);
+    }
+    return draft;
+}
+
 async function scheduleSteps(enrollment, planned, { modelRec = null, reviveCancelled = false } = {}) {
     const orgId = Number(enrollment.organization_id);
     const created = [];
@@ -328,6 +421,13 @@ async function scheduleSteps(enrollment, planned, { modelRec = null, reviveCance
             reason: step.decision_reason,
             modelRecommendation: modelRec,
         }, `cadence_step_scheduled_${step.id}`, STEP_STATUS.SCHEDULED);
+        if (step.action === CADENCE_ACTIONS.EMAIL) {
+            if (!getOpenAiClient()) {
+                await prepareScheduledCadenceEmailDraft(orgId, step.id).catch(() => null);
+            } else {
+                prepareScheduledCadenceEmailDraft(orgId, step.id).catch(() => null);
+            }
+        }
     }
     return created;
 }
@@ -854,7 +954,9 @@ async function executeEmail(ctx) {
         }
     }
     const approved = Boolean(step.approved_at);
-    let draft = approved ? step.draft : null;
+    let draft = (step.draft?.subject && step.draft?.text)
+        ? await enrichCadenceDraftScores(lead, step.draft)
+        : null;
     if (!draft?.subject || !draft?.text) {
         const previousBodies = await CadenceStep.listRecentEmailBodies(orgId, enrollment.id);
         draft = await draftCadenceEmail(lead, { purpose: step.purpose, previousBodies, callOutcome });
@@ -889,6 +991,7 @@ async function executeEmail(ctx) {
                 fromStatuses: [STEP_STATUS.EXECUTING],
                 patch: { status: STEP_STATUS.PENDING_APPROVAL, channel_state: EMAIL_STATE.DRAFT, draft: blockedDraft, locked_at: null },
             });
+            await writeCadenceDraftToLead(orgId, lead.id, step, blockedDraft);
             await audit(orgId, lead.id, "EMAIL_BLOCKED_BY_RISK", {
                 cadenceStepId: step.id,
                 stepKey: step.step_key,
@@ -911,6 +1014,7 @@ async function executeEmail(ctx) {
                 fromStatuses: [STEP_STATUS.EXECUTING],
                 patch: { status: STEP_STATUS.PENDING_APPROVAL, channel_state: EMAIL_STATE.PENDING_APPROVAL, draft: pendingDraft, locked_at: null },
             });
+            await writeCadenceDraftToLead(orgId, lead.id, step, pendingDraft);
             await enqueuePendingApproval({
                 organizationId: orgId,
                 leadId: lead.id,
@@ -946,6 +1050,7 @@ async function executeEmail(ctx) {
             fromStatuses: [STEP_STATUS.EXECUTING],
             patch: { status: STEP_STATUS.PENDING_APPROVAL, channel_state: EMAIL_STATE.DRAFT, draft, locked_at: null },
         });
+        await writeCadenceDraftToLead(orgId, lead.id, step, draft);
         await audit(orgId, lead.id, "EMAIL_BLOCKED_PRE_SEND", {
             cadenceStepId: step.id,
             reason: preSend.reason,
@@ -957,6 +1062,7 @@ async function executeEmail(ctx) {
     const gate = await gateDispatch(ctx, CADENCE_ACTIONS.EMAIL);
     if (!gate.allowed) return { executed: false, reason: gate.reason };
     await CadenceStep.transition(orgId, step.id, { fromStatuses: [STEP_STATUS.EXECUTING], patch: { channel_state: EMAIL_STATE.SENDING, draft } });
+    await writeCadenceDraftToLead(orgId, lead.id, step, draft, { silent: true });
 
     const sent = await emailAdapter.execute(lead, "SEND", {
         subject: draft.subject,
@@ -1011,6 +1117,13 @@ async function finishEmailStep(ctx, draft, outcome) {
         counters.total += 1;
         const transition = transitionLeadState(lead.status, "EMAIL_SENT");
         await Lead.updateById(lead.id, { status: transition.nextState, attempt_counters: counters, last_contacted_at: new Date() }, orgId);
+        await writeCadenceDraftToLead(orgId, lead.id, finished, draft, {
+            sentAt: finished.completed_at || new Date(),
+            approvedBy: step.approved_by,
+            approvedAt: step.approved_at || finished.completed_at || new Date(),
+            approvalStatus: "approved",
+            silent: true,
+        });
         await audit(orgId, lead.id, "ActionCompleted", {
             action: "EMAIL",
             cadenceStepId: step.id,
@@ -1102,6 +1215,11 @@ export async function approveEmailStep(orgId, stepId, actorId, edits = {}) {
         },
     });
     if (!updated) throw new CadenceError("Step changed while approving", 409);
+    await writeCadenceDraftToLead(orgId, step.lead_id, updated, updated.draft, {
+        approvedBy: updated.approved_by,
+        approvedAt: updated.approved_at,
+        approvalStatus: "approved",
+    });
     await enqueueStep(updated);
     await audit(orgId, step.lead_id, "CadenceEmailApproved", { cadenceStepId: step.id, actor: actorId ? `user:${actorId}` : null, edited, dueAt }, `cadence_email_approved_${step.id}`, EMAIL_STATE.SCHEDULED);
     await syncLeadNextAction(orgId, enrollment);
@@ -1367,6 +1485,247 @@ export async function replanOrphan(orgId, enrollmentId) {
     }
     await applyDecision(enrollment, last || null, { ...plan, reason: plan.reason || "Recovered interrupted decision" }, { lead });
     return true;
+}
+
+export async function findOpenCadenceEmailStep(orgId, leadId) {
+    const enrollment = await CadenceEnrollment.findOpenByLead(orgId, leadId);
+    if (!enrollment) return { enrollment: null, step: null };
+    const steps = await CadenceStep.listByEnrollment(orgId, enrollment.id);
+    const step = steps.find((s) => (
+        s.action === CADENCE_ACTIONS.EMAIL
+        && [STEP_STATUS.PENDING_APPROVAL, STEP_STATUS.SCHEDULED, STEP_STATUS.EXECUTING].includes(s.status)
+    )) || null;
+    return { enrollment, step };
+}
+
+export async function syncLeadOutreachWithCadence(orgId, lead) {
+    if (!lead?.id) return lead;
+    const enrollment = await CadenceEnrollment.findLatestByLead(orgId, lead.id);
+    if (!enrollment) return lead;
+    const steps = await CadenceStep.listByEnrollment(orgId, enrollment.id);
+    const openStep = steps.find((s) => (
+        s.action === CADENCE_ACTIONS.EMAIL
+        && [STEP_STATUS.PENDING_APPROVAL, STEP_STATUS.SCHEDULED, STEP_STATUS.EXECUTING].includes(s.status)
+    )) || null;
+
+    if (openStep) {
+        let draft = (openStep.draft?.subject && openStep.draft?.text)
+            ? await enrichCadenceDraftScores(lead, openStep.draft)
+            : null;
+        if (!draft?.subject || !draft?.text) {
+            if (openStep.status === STEP_STATUS.SCHEDULED) {
+                const callOutcome = await resolveStepCallOutcome(orgId, enrollment, openStep.purpose);
+                if (!(isMissedCallPurpose(openStep.purpose) && isConnectedCallOutcome(callOutcome))) {
+                    const previousBodies = await CadenceStep.listRecentEmailBodies(orgId, enrollment.id);
+                    draft = await draftCadenceEmail(lead, { purpose: openStep.purpose, previousBodies, callOutcome });
+                    await CadenceStep.transition(orgId, openStep.id, {
+                        fromStatuses: [STEP_STATUS.SCHEDULED],
+                        patch: { draft },
+                    });
+                }
+            }
+        } else if (
+            draft.quality_score !== openStep.draft?.quality_score
+            || (!openStep.draft?.industry_context && draft.industry_context)
+            || draft.hard_gate?.passed !== openStep.draft?.hard_gate?.passed
+        ) {
+            await CadenceStep.transition(orgId, openStep.id, {
+                fromStatuses: [STEP_STATUS.PENDING_APPROVAL, STEP_STATUS.SCHEDULED],
+                patch: { draft },
+            });
+        }
+
+        if (
+            openStep.status === STEP_STATUS.PENDING_APPROVAL
+            && enrollment.status === ENROLLMENT_STATUS.ACTIVE
+            && draft?.grounding === "grounded"
+            && !draft.blocked
+        ) {
+            const mode = await getOperatingMode(orgId);
+            const evaluation = await evaluateOutboundEmailApproval({
+                lead,
+                draft,
+                mode,
+                emailApprovalMode: "AUTO",
+                context: { stage: openStep.purpose },
+                options: { cadence: true },
+            });
+            if (evaluation.canAutoSend) {
+                const autoDraft = {
+                    ...draft,
+                    needsReview: false,
+                    risk: approvalPayloadFromEvaluation(evaluation),
+                };
+                const moved = await CadenceStep.transition(orgId, openStep.id, {
+                    fromStatuses: [STEP_STATUS.PENDING_APPROVAL],
+                    patch: {
+                        status: STEP_STATUS.SCHEDULED,
+                        channel_state: EMAIL_STATE.SCHEDULED,
+                        due_at: new Date(),
+                        draft: autoDraft,
+                    },
+                });
+                if (moved) {
+                    await executeStep(orgId, openStep.id, { source: "auto_approve_sync" });
+                    return (await Lead.findById(lead.id, orgId)) || lead;
+                }
+            }
+        }
+
+        const existingMeta = typeof lead.metadata === "object" && lead.metadata ? lead.metadata : {};
+        const existingOutreach = existingMeta.outreach_email;
+        const canSyncScheduled = openStep.status !== STEP_STATUS.SCHEDULED || shouldSyncScheduledStepToOutreach(openStep, existingMeta);
+        if (
+            draft?.subject
+            && draft?.text
+            && canSyncScheduled
+            && (
+                Number(existingOutreach?.cadence_step_id) !== Number(openStep.id)
+                || existingOutreach?.subject !== draft.subject
+                || existingOutreach?.text !== draft.text
+                || existingOutreach?.quality_score == null
+                || existingOutreach?.hard_gate?.passed !== draft.hard_gate?.passed
+            )
+        ) {
+            const updated = await writeCadenceDraftToLead(orgId, lead.id, openStep, draft, { silent: true });
+            return updated || lead;
+        }
+        return lead;
+    }
+
+    const lastSent = [...steps]
+        .reverse()
+        .find((s) => s.action === CADENCE_ACTIONS.EMAIL && s.status === STEP_STATUS.DONE && s.channel_state === EMAIL_STATE.SENT && s.draft?.subject);
+    if (lastSent) {
+        const existingOutreach = lead.metadata?.outreach_email;
+        const staleOrDifferent = Number(existingOutreach?.cadence_step_id) !== Number(lastSent.id);
+        const notNewerSent = !existingOutreach?.sent_at
+            || new Date(lastSent.completed_at).getTime() >= new Date(existingOutreach.sent_at).getTime();
+        if (staleOrDifferent && notNewerSent) {
+            const enriched = await enrichCadenceDraftScores(lead, lastSent.draft);
+            const updated = await writeCadenceDraftToLead(orgId, lead.id, lastSent, enriched, {
+                sentAt: lastSent.completed_at || new Date(),
+                approvedBy: lastSent.approved_by,
+                approvedAt: lastSent.approved_at || lastSent.completed_at || new Date(),
+                approvalStatus: "approved",
+                silent: true,
+            });
+            return updated || lead;
+        }
+    }
+
+    return lead;
+}
+
+export async function regenerateOpenCadenceEmail(orgId, lead, { userId = null, senderName = null } = {}) {
+    const { enrollment, step } = await findOpenCadenceEmailStep(orgId, lead.id);
+    if (!step || step.status === STEP_STATUS.EXECUTING) return null;
+    const callOutcome = await resolveStepCallOutcome(orgId, enrollment, step.purpose);
+    if (isMissedCallPurpose(step.purpose) && isConnectedCallOutcome(callOutcome)) {
+        return null;
+    }
+    const previousBodies = await CadenceStep.listRecentEmailBodies(orgId, enrollment.id);
+    const drafted = await draftCadenceEmail(lead, {
+        purpose: step.purpose,
+        previousBodies,
+        senderName,
+        callOutcome,
+    });
+    await CadenceStep.transition(orgId, step.id, {
+        fromStatuses: [STEP_STATUS.PENDING_APPROVAL, STEP_STATUS.SCHEDULED],
+        patch: { draft: drafted },
+    });
+    const updatedLead = await writeCadenceDraftToLead(orgId, lead.id, step, drafted, {
+        edited: false,
+        userId,
+    });
+    return {
+        drafted,
+        lead: updatedLead,
+        email: updatedLead?.metadata?.outreach_email || null,
+    };
+}
+
+export async function saveOpenCadenceEmailDraft(orgId, leadId, { subject, text, rescored, userId = null }) {
+    const { step } = await findOpenCadenceEmailStep(orgId, leadId);
+    if (!step || step.status === STEP_STATUS.EXECUTING) return null;
+    const nextDraft = {
+        ...(step.draft || {}),
+        subject,
+        text,
+        html: bodyToHtml(text),
+        quality_score: rescored.quality_score,
+        quality_band: rescored.quality_band,
+        quality_breakdown: rescored.quality_breakdown,
+        validation_warnings: rescored.validation_warnings,
+        hard_gate: rescored.hard_gate,
+        industry_context: rescored.industry_context,
+        contact_role_context: rescored.contact_role_context,
+        editedBy: userId,
+        draftedAt: step.draft?.draftedAt || new Date().toISOString(),
+    };
+    const updated = await CadenceStep.transition(orgId, step.id, {
+        fromStatuses: [STEP_STATUS.PENDING_APPROVAL, STEP_STATUS.SCHEDULED],
+        patch: { draft: nextDraft },
+    });
+    return updated || step;
+}
+
+export async function approveAndSendOpenCadenceEmail(orgId, leadId, userId, { subject, text } = {}) {
+    const { enrollment, step } = await findOpenCadenceEmailStep(orgId, leadId);
+    if (!step) return null;
+    if (enrollment.status === ENROLLMENT_STATUS.NEEDS_REVIEW) {
+        await CadenceEnrollment.transition(orgId, enrollment.id, {
+            fromStatuses: [ENROLLMENT_STATUS.NEEDS_REVIEW],
+            patch: { status: ENROLLMENT_STATUS.ACTIVE, last_event_at: new Date() },
+        });
+    } else if (enrollment.status !== ENROLLMENT_STATUS.ACTIVE) {
+        throw new CadenceError(`Cadence is ${enrollment.status}`, 409);
+    }
+    const base = step.draft || {};
+    if (isMissedCallPurpose(step.purpose) && isConnectedCallOutcome(base.callOutcome || enrollment.latest_outcome)) {
+        throw new CadenceError("Cannot approve a missed-call email for a connected call", 409);
+    }
+    const finalSubject = String(subject ?? base.subject ?? "").trim();
+    const finalText = String(text ?? base.text ?? "").trim();
+    const previousBodies = await CadenceStep.listRecentEmailBodies(orgId, enrollment.id);
+    const quality = validateEmailDraft({ subject: finalSubject, text: finalText, noPriorConversation: true, previousBodies });
+    if (!quality.eligibleToSend) {
+        throw new CadenceError("Email failed quality checks", 422, { issues: quality.issues });
+    }
+    const approvedAt = new Date();
+    const nextDraft = {
+        ...base,
+        subject: finalSubject,
+        text: finalText,
+        html: bodyToHtml(finalText),
+        qualityChecks: quality,
+        needsReview: false,
+        blocked: false,
+    };
+    const moved = await CadenceStep.transition(orgId, step.id, {
+        fromStatuses: [STEP_STATUS.PENDING_APPROVAL, STEP_STATUS.SCHEDULED],
+        patch: {
+            status: STEP_STATUS.SCHEDULED,
+            channel_state: EMAIL_STATE.SCHEDULED,
+            due_at: approvedAt,
+            approved_by: userId ? Number(userId) : null,
+            approved_at: approvedAt,
+            decided_by: DECIDED_BY.USER,
+            draft: nextDraft,
+        },
+    });
+    if (!moved) {
+        throw new CadenceError("Step could not be updated for immediate send", 409);
+    }
+    const execResult = await executeStep(orgId, step.id, { source: "email_tab_approve" });
+    const fresh = await Lead.findById(leadId, orgId);
+    return {
+        handled: true,
+        executed: Boolean(execResult?.executed),
+        reason: execResult?.reason || null,
+        lead: fresh,
+    };
 }
 
 export { CadenceError };

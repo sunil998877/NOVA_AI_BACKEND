@@ -24,6 +24,12 @@ import { buildNbaCard } from "../../services/ase/nbaCard.service.js";
 import { loggedDecisionFromTimeline } from "../../services/ase/nbaPresent.service.js";
 import { assertPhoneOrEmpty, phoneFieldsFromParsed } from "../../services/leads/phoneNumber.service.js";
 import { CadenceEnrollment, CadenceStep } from "../../models/ase-cadence.model.js";
+import {
+    approveAndSendOpenCadenceEmail,
+    regenerateOpenCadenceEmail,
+    saveOpenCadenceEmailDraft,
+    syncLeadOutreachWithCadence,
+} from "../../services/ase/cadence/cadence.service.js";
 
 const TERMINAL_STATES = new Set(["CLOSED_WON", "CLOSED_LOST", "CLOSED_UNQUALIFIED", "SUPPRESSED_DNC"]);
 
@@ -72,8 +78,10 @@ async function attachCadenceSummary(orgId, items) {
 
 export const getLead = asyncHandler(async (req, res) => {
     const orgId = Number(req.user.organization_id || 1);
-    const lead = await Lead.findById(req.params.id, orgId);
+    let lead = await Lead.findById(req.params.id, orgId);
     if (!lead) return res.status(404).json({ error: "Lead not found" });
+
+    lead = await syncLeadOutreachWithCadence(orgId, lead).catch(() => lead);
 
     if (lead.company && !isUsableResearchProfile(lead.metadata?.company_research)) {
         enqueueLeadCompanyResearch(lead);
@@ -409,6 +417,19 @@ export const draftLeadEmail = asyncHandler(async (req, res) => {
     if (!lead) return res.status(404).json({ error: "Lead not found" });
 
     const { senderName } = req.body || {};
+    const cadenceRegen = await regenerateOpenCadenceEmail(orgId, lead, {
+        userId: req.user.id || null,
+        senderName,
+    });
+    if (cadenceRegen) {
+        if (cadenceRegen.drafted?.blocked) {
+            return res.status(409).json({
+                error: "Email generation is blocked for this lead",
+                data: { blocked: true, reason: "QUALITY_CHECK_FAILED" },
+            });
+        }
+        return res.status(200).json({ data: { lead: cadenceRegen.lead, email: cadenceRegen.email } });
+    }
     const { drafted, lead: updated, email } = await draftAndStoreLeadEmail(lead, {
         userId: req.user.id || null,
         senderName,
@@ -437,11 +458,34 @@ export const saveLeadEmailDraft = asyncHandler(async (req, res) => {
     if (rescored.blocked) {
         return res.status(409).json({ error: rescored.block_message, data: { blocked: true, reason: rescored.block_reason } });
     }
-    const outreachEmail = toStoredOutreachEmail(rescored, {
-        previous: existing.outreach_email,
-        edited: true,
+    const syncedStep = await saveOpenCadenceEmailDraft(orgId, lead.id, {
+        subject,
+        text,
+        rescored,
         userId: req.user.id || null,
     });
+    const outreachEmail = {
+        ...toStoredOutreachEmail(rescored, {
+            previous: existing.outreach_email,
+            edited: true,
+            userId: req.user.id || null,
+        }),
+        ...(syncedStep
+            ? {
+                cadence_step_id: syncedStep.id,
+                cadence_enrollment_id: syncedStep.enrollment_id,
+                cadence_step_key: syncedStep.step_key,
+                cadence_purpose: syncedStep.purpose,
+            }
+            : (existing.outreach_email?.cadence_step_id
+                ? {
+                    cadence_step_id: existing.outreach_email.cadence_step_id,
+                    cadence_enrollment_id: existing.outreach_email.cadence_enrollment_id,
+                    cadence_step_key: existing.outreach_email.cadence_step_key,
+                    cadence_purpose: existing.outreach_email.cadence_purpose,
+                }
+                : {})),
+    };
     const updated = await Lead.updateById(lead.id, {
         metadata: { ...existing, outreach_status: "ready", outreach_email: outreachEmail },
     }, orgId);
@@ -477,6 +521,20 @@ export const approveAndSendLeadEmail = asyncHandler(async (req, res) => {
             error: "Draft failed factual or compliance validation. Edit or regenerate it before sending.",
             data: { failures: recheck.hard_gate.failures },
         });
+    }
+
+    const cadenceSend = await approveAndSendOpenCadenceEmail(orgId, lead.id, userId, {
+        subject: email.subject,
+        text: email.text,
+    });
+    if (cadenceSend?.handled) {
+        if (!cadenceSend.executed) {
+            return res.status(400).json({
+                error: cadenceSend.reason || "Approved cadence email did not send",
+                data: { lead: cadenceSend.lead, executed: false },
+            });
+        }
+        return res.status(200).json({ data: { lead: cadenceSend.lead, executed: true } });
     }
 
     await Lead.updateById(lead.id, {

@@ -10,6 +10,7 @@ import { Suppression } from "../../models/suppression.model.js";
 import { followUpEngine } from "../../services/followup/followUpEngine.service.js";
 import { followUpContentService } from "../../services/followup/followUpContent.service.js";
 import { followUpScheduler } from "../../services/followup/followUpScheduler.service.js";
+import { getLeadCadence } from "../../services/ase/cadence/cadence.service.js";
 
 export const listSequences = asyncHandler(async (req, res) => {
     const orgId = Number(req.user.organization_id || 1);
@@ -222,9 +223,12 @@ export const listBlockedTasks = asyncHandler(async (req, res) => {
 export const getLeadJourney = asyncHandler(async (req, res) => {
     const orgId = Number(req.user.organization_id || 1);
     const leadId = req.params.leadId;
-    const enrollments = await FollowUpEnrollment.findByLeadId(leadId, orgId);
-    const tasks = await FollowUpTask.findByLeadId(leadId, orgId);
-    return res.status(200).json({ data: { enrollments, tasks } });
+    const [enrollments, tasks, cadence] = await Promise.all([
+        FollowUpEnrollment.findByLeadId(leadId, orgId),
+        FollowUpTask.findByLeadId(leadId, orgId),
+        getLeadCadence(orgId, Number(leadId)).catch(() => null),
+    ]);
+    return res.status(200).json({ data: { enrollments, tasks, cadence } });
 });
 
 export const previewTaskContent = asyncHandler(async (req, res) => {
