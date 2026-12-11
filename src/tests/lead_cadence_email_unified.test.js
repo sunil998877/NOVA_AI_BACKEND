@@ -224,9 +224,40 @@ test("buildFollowUpDisplayState keeps standard 5-step follow-up when no phone an
   });
   assert.equal(pendingCadenceState.mode, "cadence");
   assert.equal(pendingCadenceState.enrollment, null);
-  assert.equal(pendingCadenceState.items.length, 5);
-  assert.equal(pendingCadenceState.items[0].day, 3);
+  assert.equal(pendingCadenceState.items.length, 6);
+  assert.equal(pendingCadenceState.items[0].stepKey, "email:missed_call");
   assert.equal(pendingCadenceState.items[0].status, "PLANNED");
+  assert.equal(pendingCadenceState.items[1].day, 3);
+  assert.equal(pendingCadenceState.items[1].status, "PLANNED");
+
+  const retryPendingState = buildFollowUpDisplayState({
+    lead: phoneLeadNoEnroll,
+    journey: { enrollments: [], tasks: [] },
+    cadence: {
+      open: true,
+      timezone: "Asia/Kolkata",
+      policy: {
+        name: "Default smart cadence",
+        settings: {
+          firstAction: "CALL",
+          emailAfterRetryDelayMinutes: 0,
+          followUpSteps: [
+            { key: "day3_email", day: 3, action: "EMAIL", purpose: "VALUE" },
+          ],
+        },
+      },
+      enrollment: { id: 21, status: "ACTIVE", started_at: "2026-12-11T10:00:00.000Z" },
+      steps: [
+        { id: 1, step_key: "call:1", action: "CALL", purpose: "FIRST_CALL", status: "DONE", completed_at: "2026-12-11T10:00:00.000Z" },
+        { id: 2, step_key: "call:2", action: "CALL", purpose: "RETRY_CALL", status: "SCHEDULED", due_at: "2026-12-11T12:00:00.000Z" },
+      ],
+    },
+  });
+  assert.equal(retryPendingState.items.length, 4);
+  assert.equal(retryPendingState.items[2].stepKey, "email:missed_call");
+  assert.equal(retryPendingState.items[2].status, "PLANNED");
+  assert.equal(retryPendingState.items[2].dueAt, "2026-12-11T12:00:00.000Z");
+  assert.equal(retryPendingState.items[3].stepKey, "day3_email");
 
   const activeCadenceState = buildFollowUpDisplayState({
     lead: phoneLeadNoEnroll,
