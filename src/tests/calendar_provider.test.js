@@ -20,7 +20,14 @@ function fakeFetch(handlers) {
 
 describe("calendar provider", () => {
     test("no provider configured is reported as not configured", () => {
-        assert.equal(getCalendarProvider().configured, false);
+        const unconfigured = createGoogleCalendarProvider({
+            provider: "none",
+            clientId: "",
+            clientSecret: "",
+            refreshToken: "",
+            serviceAccountKey: "",
+        });
+        assert.equal(unconfigured.configured, false);
     });
 
     test("event ids are deterministic base32hex per meeting revision", () => {

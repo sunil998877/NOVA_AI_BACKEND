@@ -453,7 +453,7 @@ export const saveLeadEmailDraft = asyncHandler(async (req, res) => {
         event_type: "EMAIL_DRAFT_EDITED",
         status: rescored.generation_status,
         payload: { subject, quality_score: rescored.quality_score, hard_gate: rescored.hard_gate },
-    }).catch(() => {});
+    }).catch(() => { });
     return res.status(200).json({ data: { lead: updated, email: outreachEmail } });
 });
 
@@ -502,7 +502,7 @@ export const approveAndSendLeadEmail = asyncHandler(async (req, res) => {
                     ...existing,
                     outreach_email: { ...email, approvalStatus: email.approvalStatus || "pending" },
                 },
-            }, orgId).catch(() => {});
+            }, orgId).catch(() => { });
             const reverted = await Lead.findById(lead.id, orgId);
             return res.status(400).json({
                 error: result?.reason || "Approved email did not send",
@@ -516,7 +516,7 @@ export const approveAndSendLeadEmail = asyncHandler(async (req, res) => {
                 ...existing,
                 outreach_email: { ...email, approvalStatus: email.approvalStatus || "pending" },
             },
-        }, orgId).catch(() => {});
+        }, orgId).catch(() => { });
         return res.status(err.status || 500).json({ error: err.message || "Could not send email" });
     }
 });
