@@ -65,7 +65,7 @@ async function writeDecisionCache(key, value) {
         decisionMemCache.delete(decisionMemCache.keys().next().value);
     }
     decisionMemCache.set(key, { value, expiresAt: Date.now() + DECISION_MEM_TTL_MS });
-    await cacheSet(key, value, DECISION_TTL_SEC).catch(() => {});
+    await cacheSet(key, value, DECISION_TTL_SEC).catch(() => { });
 }
 
 export const getLeadDecision = asyncHandler(async (req, res) => {

@@ -2,7 +2,7 @@ import { connectDb, closeDb, query, execute } from "../src/config/db.js";
 import { resolveRedisConfig } from "../src/config/env.js";
 
 function j(label, value) {
-    console.log(`${label}:`, typeof value === "string" ? value : JSON.stringify(value));
+  console.log(`${label}:`, typeof value === "string" ? value : JSON.stringify(value));
 }
 
 await connectDb();
@@ -13,7 +13,7 @@ j("redis.port", redis.port);
 j("redis.hasPassword", Boolean(redis.password));
 
 const emailGranted = await execute(
-    `UPDATE leads
+  `UPDATE leads
      SET email_consent = JSON_OBJECT(
             'status', 'GRANTED',
             'source', COALESCE(JSON_UNQUOTE(JSON_EXTRACT(email_consent, '$.source')), 'import'),
@@ -29,7 +29,7 @@ const emailGranted = await execute(
 j("emailConsentGranted", emailGranted.affectedRows || 0);
 
 const voiceGranted = await execute(
-    `UPDATE leads
+  `UPDATE leads
      SET voice_consent = JSON_OBJECT(
             'status', 'GRANTED',
             'source', COALESCE(JSON_UNQUOTE(JSON_EXTRACT(voice_consent, '$.source')), 'import'),
@@ -45,7 +45,7 @@ const voiceGranted = await execute(
 j("voiceConsentGranted", voiceGranted.affectedRows || 0);
 
 const staleCalls = await execute(
-    `UPDATE calls
+  `UPDATE calls
      SET provider_status = 'timeout',
          normalized_outcome = 'FAILED',
          failure_reason = 'Stale open call with no provider completion',
@@ -57,7 +57,7 @@ const staleCalls = await execute(
 j("staleCallsClosed", staleCalls.affectedRows || 0);
 
 const queuedCalls = await execute(
-    `UPDATE leads
+  `UPDATE leads
      SET next_action = 'CALL',
          next_action_time = UTC_TIMESTAMP()
      WHERE do_not_contact = 0
@@ -76,7 +76,7 @@ const queuedCalls = await execute(
 j("leadsQueuedForCall", queuedCalls.affectedRows || 0);
 
 const remaining = await query(
-    `SELECT id, status, next_action, next_action_time,
+  `SELECT id, status, next_action, next_action_time,
             JSON_UNQUOTE(JSON_EXTRACT(email_consent, '$.status')) AS email_c,
             JSON_UNQUOTE(JSON_EXTRACT(voice_consent, '$.status')) AS voice_c,
             attempt_counters
