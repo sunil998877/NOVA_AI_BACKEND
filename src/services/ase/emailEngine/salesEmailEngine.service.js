@@ -534,7 +534,7 @@ export function buildOfflineContext({ lead, research = null, playbook = null, pr
     };
 }
 
-export function scoreExternalDraft(context, { subject, text }) {
+export function scoreExternalDraft(context, { subject, text, allowFollowUpReference = false }) {
     const emailStyle = context.emailStyle || resolveEmailStyle(context.history?.stage);
     const strategy = buildPersonalizationStrategy({ ...context, attempt: 0 });
     if (emailStyle === "professional") {
@@ -546,7 +546,7 @@ export function scoreExternalDraft(context, { subject, text }) {
         ? `Hi ${companyLabel === "there" ? context.firstName : `${companyLabel} Team`},`
         : `Hi ${context.firstName},`;
     const body = [...draft.paragraphs, draft.cta].filter(Boolean).join("\n\n");
-    const cleaned = sanitizeOutreachEmail({ subject: draft.subject, text: `${greeting}\n\n${body}` }, signatureFor(context.knowledge, style));
+    const cleaned = sanitizeOutreachEmail({ subject: draft.subject, text: `${greeting}\n\n${body}` }, signatureFor(context.knowledge, emailStyle));
     const similarity = checkSimilarity({ subject: cleaned.subject, text: cleaned.text }, {
         firstName: context.firstName,
         company: context.company,
@@ -559,14 +559,33 @@ export function scoreExternalDraft(context, { subject, text }) {
         { ...draft, greeting, subject: cleaned.subject, text: cleaned.text },
         { ...context, strategy, emailStyle }
     );
+    const warnings = [...quality.warnings, ...similarity.issues.filter((issue) => issue !== "REPEATED_SUBJECT_ACROSS_LEADS")]
+        .filter((issue) => !(allowFollowUpReference && issue === "FALSE_FOLLOW_UP_REFERENCE"));
     return {
         quality_score: quality.score,
         quality_band: quality.band,
         quality_breakdown: quality.breakdown,
-        validation_warnings: [...quality.warnings, ...similarity.issues.filter((issue) => issue !== "REPEATED_SUBJECT_ACROSS_LEADS")],
+        validation_warnings: warnings,
         hard_gate: { passed: quality.hardGate.passed, failures: quality.hardGate.failures },
         industry: context.industry.label,
         persona: context.role.label,
+        industry_context: {
+            key: context.industry.key,
+            label: context.industry.label,
+            subIndustry: context.industry.subIndustry,
+            verified: context.industry.verified,
+            source: context.industry.source,
+            confidence: context.industry.confidence,
+            opportunity: context.industry.opportunity,
+        },
+        contact_role_context: {
+            title: context.role.title,
+            department: context.role.department,
+            persona: context.role.persona,
+            label: context.role.label,
+            focusAreas: context.role.focusAreas,
+            titleKnown: context.role.titleKnown,
+        },
     };
 }
 

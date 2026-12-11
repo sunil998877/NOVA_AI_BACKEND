@@ -110,7 +110,7 @@ export function checkHardGates({ subject, text, body }, context) {
     failures.push(...base.issues.filter((issue) => HARD_GATE_ISSUES.has(issue)));
 
     const guardText = String(text || "")
-        .replace(/\b\d{1,2}[\s-]?min(ute)?s?\b/gi, "brief")
+        .replace(/\b\d{1,2}(?:\s*(?:[-–—]|to)\s*\d{1,2})?[\s-]*min(?:ute)?s?\b/gi, "brief")
         .replace(/\b[a-z]+\d+[a-z]+\b/gi, "term");
     const guard = guardReplyDraft({ subject, text: guardText }, {
         seller: sellerFactsForGuard(knowledge),

@@ -803,6 +803,7 @@ export async function runMigrations(pool) {
         migrateLeadPhoneInternational(pool),
         migrateCadenceScale(pool),
         migrateEmailAccountManagement(pool),
+        migrateCadenceEmailApprovalAuto(pool),
     ]);
     await migrateLeadHandoffStatus(pool);
     await migrateAseApprovalRiskStatuses(pool);
@@ -1025,5 +1026,24 @@ async function migrateEmailAccountManagement(pool) {
         }
     } catch (error) {
         console.warn("[Migration] migrateEmailAccountManagement warning:", error.message);
+    }
+}
+
+async function migrateCadenceEmailApprovalAuto(pool) {
+    try {
+        await pool.query(
+            `UPDATE ase_cadence_policies
+             SET settings = JSON_SET(settings, '$.emailApprovalMode', 'AUTO')
+             WHERE is_default = 1
+               AND JSON_UNQUOTE(JSON_EXTRACT(settings, '$.emailApprovalMode')) = 'MANUAL'`
+        );
+        await pool.query(
+            `UPDATE ase_cadence_enrollments
+             SET policy_snapshot = JSON_SET(policy_snapshot, '$.emailApprovalMode', 'AUTO')
+             WHERE status IN ('ACTIVE', 'PAUSED', 'NEEDS_REVIEW')
+               AND JSON_UNQUOTE(JSON_EXTRACT(policy_snapshot, '$.emailApprovalMode')) = 'MANUAL'`
+        );
+    } catch (error) {
+        console.warn("[Migration] migrateCadenceEmailApprovalAuto warning:", error.message);
     }
 }

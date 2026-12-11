@@ -392,7 +392,7 @@ export async function draftCadenceEmail(
     };
     const score = (email) => {
         try {
-            return engineContext ? scoreExternalDraft(engineContext, email) : null;
+            return engineContext ? scoreExternalDraft(engineContext, { ...email, allowFollowUpReference: isMissedCallPurpose(purpose) }) : null;
         } catch {
             return null;
         }
@@ -449,6 +449,14 @@ function finalize(email, { purpose = null, callOutcome = null, quality, research
     const researchConfidence = qualityStatus === "VERIFIED"
         ? 90
         : (qualityStatus === "ACCEPTABLE" ? 75 : (grounded ? 75 : 40));
+    const hardGate = engineScore?.hard_gate || {
+        passed: Boolean(quality?.eligibleToSend),
+        failures: quality?.issues || [],
+    };
+    const qualityScore = engineScore?.quality_score ?? null;
+    const generationStatus = !quality?.eligibleToSend
+        ? "FAILED_VALIDATION"
+        : (!grounded ? "NEEDS_REVIEW" : ((qualityScore ?? 75) >= 65 ? "READY" : "NEEDS_REVIEW"));
     return {
         purpose,
         callOutcome: callOutcome || null,
@@ -459,10 +467,15 @@ function finalize(email, { purpose = null, callOutcome = null, quality, research
         grounding: grounded ? "grounded" : "conservative",
         research_confidence: researchConfidence,
         qualityChecks: quality,
-        quality_score: engineScore?.quality_score ?? null,
+        quality_score: qualityScore,
         quality_band: engineScore?.quality_band ?? null,
         quality_breakdown: engineScore?.quality_breakdown ?? null,
         validation_warnings: warnings,
+        hard_gate: hardGate,
+        industry_context: engineScore?.industry_context || null,
+        contact_role_context: engineScore?.contact_role_context || null,
+        personalization_context: { stage: purpose || "CADENCE_EMAIL" },
+        generation_status: generationStatus,
         needsReview: reviewReasons.length > 0,
         reviewReasons,
         blocked: !quality.eligibleToSend,
@@ -477,4 +490,116 @@ function finalize(email, { purpose = null, callOutcome = null, quality, research
             : null,
         draftedAt: new Date().toISOString(),
     };
+}
+
+export function toOutreachEmailFromCadenceDraft(draft, step = null, options = {}) {
+    if (!draft?.subject || !draft?.text) return null;
+    const {
+        previous = null,
+        sentAt = null,
+        approvedBy = null,
+        approvedAt = null,
+        approvalStatus = null,
+        edited = false,
+        userId = null,
+    } = options;
+    const now = new Date().toISOString();
+    const isEdited = Boolean(
+        edited
+        || draft.editedBy
+        || (previous?.cadence_step_id && step?.id && Number(previous.cadence_step_id) === Number(step.id) && previous.is_edited)
+    );
+    const resolvedStatus = sentAt
+        ? "READY"
+        : (draft.blocked
+            ? "FAILED_VALIDATION"
+            : (draft.needsReview ? "NEEDS_REVIEW" : (draft.generation_status || "READY")));
+    const out = {
+        subject: draft.subject,
+        text: draft.text,
+        html: draft.html || bodyToHtml(draft.text),
+        written_at: draft.draftedAt || previous?.written_at || now,
+        updated_at: now,
+        is_edited: isEdited,
+        edited_by: edited ? userId : (draft.editedBy || previous?.edited_by || null),
+        edited_at: edited ? now : (previous?.edited_at || null),
+        generator: draft.generator || "cadence",
+        generation_status: resolvedStatus,
+        quality_score: draft.quality_score ?? null,
+        quality_band: draft.quality_band ?? null,
+        quality_breakdown: draft.quality_breakdown ?? null,
+        validation_warnings: Array.isArray(draft.validation_warnings) ? draft.validation_warnings : [],
+        hard_gate: draft.hard_gate || { passed: draft.blocked !== true, failures: [] },
+        industry_context: draft.industry_context || null,
+        contact_role_context: draft.contact_role_context || null,
+        personalization_context: draft.personalization_context || { stage: step?.purpose || draft.purpose || "CADENCE_EMAIL" },
+        research_sources: draft.research?.sources || [],
+        qualityChecks: draft.qualityChecks || null,
+        grounding: draft.grounding || null,
+        research_confidence: draft.research_confidence ?? null,
+        risk: draft.risk || null,
+        cadence_step_id: step?.id ?? draft.cadence_step_id ?? null,
+        cadence_enrollment_id: step?.enrollment_id ?? draft.cadence_enrollment_id ?? null,
+        cadence_step_key: step?.step_key ?? draft.cadence_step_key ?? null,
+        cadence_purpose: step?.purpose ?? draft.purpose ?? null,
+        approvalStatus: sentAt ? "approved" : (approvalStatus || (approvedAt || step?.approved_at ? "approved" : "pending")),
+        approved_by: approvedBy ?? step?.approved_by ?? null,
+        approved_at: approvedAt
+            ? new Date(approvedAt).toISOString()
+            : (step?.approved_at ? new Date(step.approved_at).toISOString() : null),
+    };
+    if (sentAt) {
+        out.sent_at = new Date(sentAt).toISOString();
+    }
+    return out;
+}
+
+export async function enrichCadenceDraftScores(lead, draft) {
+    if (!draft?.subject || !draft?.text) return draft;
+    if (draft.quality_score != null && draft.industry_context && draft.hard_gate?.passed !== false) return draft;
+    try {
+        const meta = readMetadata(lead);
+        const research = isUsableResearchProfile(meta.company_research)
+            ? meta.company_research
+            : (draft.research || null);
+        const grounded = isGroundedResearch(research) || draft.grounding === "grounded";
+        const playbook = await getActivePlaybook(Number(lead?.organization_id || 0)).catch(() => null);
+        const seller = playbook ? playbookFactsForAi(playbook) : {};
+        const senderName = seller.senderName || env.novaSenderName || "NOVA AI";
+        const professional = resolveEmailStyle("FIRST_OUTREACH") === "professional";
+        const engineContext = {
+            ...buildOfflineContext({ lead, research, playbook, previousBodies: [], senderName }),
+            emailStyle: professional ? "professional" : "concise",
+        };
+        const engineScore = scoreExternalDraft(engineContext, {
+            subject: draft.subject,
+            text: draft.text,
+            allowFollowUpReference: isMissedCallPurpose(draft.purpose),
+        });
+        const warnings = (engineScore?.validation_warnings || []).filter((w) => w !== "SHORTER_THAN_GUIDELINE");
+        const qualityStatus = String(research?.qualityStatus || "").toUpperCase();
+        const researchConfidence = draft.research_confidence ?? (
+            qualityStatus === "VERIFIED" ? 90 : (qualityStatus === "ACCEPTABLE" ? 75 : (grounded ? 75 : 40))
+        );
+        const qualityScore = engineScore?.quality_score ?? draft.quality_score ?? null;
+        const generationStatus = draft.blocked
+            ? "FAILED_VALIDATION"
+            : (!grounded ? "NEEDS_REVIEW" : ((qualityScore ?? 75) >= 65 ? "READY" : "NEEDS_REVIEW"));
+        return {
+            ...draft,
+            grounding: grounded ? "grounded" : (draft.grounding || "conservative"),
+            research_confidence: researchConfidence,
+            quality_score: qualityScore,
+            quality_band: engineScore?.quality_band ?? draft.quality_band ?? null,
+            quality_breakdown: engineScore?.quality_breakdown ?? draft.quality_breakdown ?? null,
+            validation_warnings: warnings.length ? warnings : (draft.validation_warnings || []),
+            hard_gate: engineScore?.hard_gate || draft.hard_gate || { passed: !draft.blocked, failures: [] },
+            industry_context: engineScore?.industry_context || draft.industry_context || null,
+            contact_role_context: engineScore?.contact_role_context || draft.contact_role_context || null,
+            personalization_context: draft.personalization_context || { stage: draft.purpose || "CADENCE_EMAIL" },
+            generation_status: generationStatus,
+        };
+    } catch {
+        return draft;
+    }
 }
