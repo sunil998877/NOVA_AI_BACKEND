@@ -133,7 +133,15 @@ export async function resolveEmailContext(lead, options = {}) {
     const research = buildResearchContext(rawResearch, { company: identity.company });
     const role = analyzeContactRole(lead);
     const industry = analyzeIndustry(lead, research);
-    return { ...base, blocked: false, rawResearch, research, role, industry };
+    return {
+        ...base,
+        blocked: false,
+        rawResearch,
+        research,
+        role,
+        industry,
+        ...(options.emailStyle ? { emailStyle: options.emailStyle } : {}),
+    };
 }
 
 function parseModelDraft(raw) {

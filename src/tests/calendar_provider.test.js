@@ -107,7 +107,7 @@ describe("meeting time and handoff status rules", () => {
     });
 
     test("extractMeetingSlotFromText parses tomorrow, weekday, and ISO meeting times", () => {
-        const now = new Date("2026-12-04T06:00:00.000Z"); // Friday 11:30 IST
+        const now = new Date("2026-12-04T06:00:00.000Z");
         const tomorrow = extractMeetingSlotFromText("Sure, let's meet tomorrow at 3:30 pm", "Asia/Kolkata", { now });
         assert.deepEqual(tomorrow, { preferredStart: "2026-12-05T15:30", timezone: "Asia/Kolkata" });
 

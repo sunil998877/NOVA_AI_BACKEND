@@ -6,6 +6,12 @@ import { Callback } from "../../models/callback.model.js";
 import { EmailReplyDraft } from "../../models/email-reply-draft.model.js";
 import { followUpEngine } from "../followup/followUpEngine.service.js";
 import { stopCadenceForLead } from "./cadence/cadenceHalt.js";
+import { query } from "../../config/db.js";
+
+const FREE_MAIL_DOMAINS = new Set([
+    "gmail.com", "yahoo.com", "outlook.com", "hotmail.com",
+    "icloud.com", "proton.me", "protonmail.com", "aol.com", "live.com",
+]);
 
 export async function haltOutreachForLead(orgId, leadId, reason = "Do not contact") {
     const id = Number(leadId);
@@ -33,4 +39,34 @@ export async function haltOutreachForLead(orgId, leadId, reason = "Do not contac
     }).catch(() => {});
 
     return { cancelledExecutions, cancelledApprovals, cancelledCallbacks };
+}
+
+export async function haltOutreachForCompanyDomain(orgId, emailOrDomain, { excludeLeadId = null, reason = "Colleague at company replied" } = {}) {
+    const org = Number(orgId || 1);
+    const raw = String(emailOrDomain || "").trim().toLowerCase();
+    const domain = raw.includes("@") ? raw.split("@")[1] : raw;
+    if (!domain || FREE_MAIL_DOMAINS.has(domain)) {
+        return { haltedLeads: 0, domain: domain || null };
+    }
+
+    let colleagues = [];
+    try {
+        colleagues = await query(
+            `SELECT id FROM leads
+             WHERE organization_id = ?
+               AND LOWER(email) LIKE ?
+               AND status NOT IN ('CLOSED_WON', 'CLOSED_LOST', 'CLOSED_UNQUALIFIED', 'SUPPRESSED_DNC')`,
+            [org, `%@${domain}`]
+        );
+    } catch {
+        return { haltedLeads: 0, domain };
+    }
+
+    let haltedLeads = 0;
+    for (const row of colleagues) {
+        if (excludeLeadId && Number(row.id) === Number(excludeLeadId)) continue;
+        await haltOutreachForLead(org, row.id, reason).catch(() => null);
+        haltedLeads += 1;
+    }
+    return { haltedLeads, domain };
 }

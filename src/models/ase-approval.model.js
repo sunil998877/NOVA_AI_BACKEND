@@ -159,9 +159,25 @@ export const AseApproval = {
         return counts;
     },
 
-    async createPending({ organization_id, lead_id, action_type, payload = null }) {
+    async createPending({ organization_id, lead_id, action_type, payload = null, status = null }) {
+        const targetStatus =
+            status && Object.values(APPROVAL_STATUSES).includes(String(status).toUpperCase())
+                ? String(status).toUpperCase()
+                : (payload?.is_held || payload?.approval_decision === "HELD"
+                    ? APPROVAL_STATUSES.HELD
+                    : APPROVAL_STATUSES.PENDING);
+
         const existing = await this.findPending(organization_id, lead_id, action_type);
-        if (existing) return { created: false, approval: existing };
+        if (existing) {
+            if (targetStatus === APPROVAL_STATUSES.HELD && existing.status === APPROVAL_STATUSES.PENDING) {
+                const updated = await this.review(organization_id, existing.id, {
+                    status: APPROVAL_STATUSES.HELD,
+                    payload,
+                });
+                return { created: false, approval: updated };
+            }
+            return { created: false, approval: existing };
+        }
 
         try {
             const result = await execute(
@@ -171,7 +187,7 @@ export const AseApproval = {
                     Number(organization_id),
                     Number(lead_id),
                     String(action_type).toUpperCase(),
-                    APPROVAL_STATUSES.PENDING,
+                    targetStatus,
                     payload ? JSON.stringify(payload) : null,
                 ]
             );

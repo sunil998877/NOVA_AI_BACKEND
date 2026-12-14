@@ -970,7 +970,7 @@ async function executeEmail(ctx) {
             mode,
             emailApprovalMode: settings.emailApprovalMode,
             context: { stage: step.purpose },
-            options: { cadence: true },
+            options: { cadence: true, bypassCooldown: isMissedCallPurpose(step.purpose) },
         });
         await recordEmailApprovalDecision({
             organizationId: orgId,
@@ -1044,7 +1044,11 @@ async function executeEmail(ctx) {
         }
     }
 
-    const preSend = await revalidateBeforeSend(lead, draft, { organizationId: orgId, cadence: true });
+    const preSend = await revalidateBeforeSend(lead, draft, {
+        organizationId: orgId,
+        cadence: true,
+        bypassCooldown: approved || isMissedCallPurpose(step.purpose),
+    });
     if (!preSend.passed) {
         await CadenceStep.transition(orgId, step.id, {
             fromStatuses: [STEP_STATUS.EXECUTING],
@@ -1548,7 +1552,7 @@ export async function syncLeadOutreachWithCadence(orgId, lead) {
                 mode,
                 emailApprovalMode: "AUTO",
                 context: { stage: openStep.purpose },
-                options: { cadence: true },
+                options: { cadence: true, bypassCooldown: isMissedCallPurpose(openStep.purpose) },
             });
             if (evaluation.canAutoSend) {
                 const autoDraft = {

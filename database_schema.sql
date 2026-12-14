@@ -4,7 +4,6 @@ SET FOREIGN_KEY_CHECKS = 0;
 SET SQL_MODE = "NO_AUTO_VALUE_ON_ZERO";
 SET time_zone = "+00:00";
 
-
 CREATE TABLE IF NOT EXISTS `users` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `fullName` VARCHAR(255) NOT NULL,
@@ -18,7 +17,6 @@ CREATE TABLE IF NOT EXISTS `users` (
     `createdAt` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updatedAt` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
 
 CREATE TABLE IF NOT EXISTS `campaigns` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -41,7 +39,6 @@ CREATE TABLE IF NOT EXISTS `campaigns` (
     INDEX `idx_campaigns_user` (`user_id`),
     CONSTRAINT `fk_campaigns_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
 
 CREATE TABLE IF NOT EXISTS `mails` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -76,7 +73,6 @@ CREATE TABLE IF NOT EXISTS `conversations` (
     CONSTRAINT `fk_conversations_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-
 CREATE TABLE IF NOT EXISTS `messages` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `conversation_id` INT NOT NULL,
@@ -89,7 +85,6 @@ CREATE TABLE IF NOT EXISTS `messages` (
     CONSTRAINT `fk_messages_conversation` FOREIGN KEY (`conversation_id`) REFERENCES `conversations`(`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_messages_user` FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
 
 CREATE TABLE IF NOT EXISTS `audit_logs` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
@@ -138,7 +133,6 @@ CREATE TABLE IF NOT EXISTS `my_influencers` (
     CONSTRAINT `fk_my_inf_influencer` FOREIGN KEY (`influencer_id`) REFERENCES `influencers`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
-
 CREATE TABLE IF NOT EXISTS `contacts` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,
     `name` VARCHAR(255) NOT NULL,
@@ -151,7 +145,6 @@ CREATE TABLE IF NOT EXISTS `contacts` (
     INDEX `idx_contacts_email` (`email`),
     INDEX `idx_contacts_name` (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
 
 CREATE TABLE IF NOT EXISTS `campaign_recipients` (
     `id` INT AUTO_INCREMENT PRIMARY KEY,

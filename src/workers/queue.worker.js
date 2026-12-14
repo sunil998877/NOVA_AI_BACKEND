@@ -15,6 +15,7 @@ import { processEmailPersonalizationJob } from "../services/queue/processors/ema
 import { processFollowUpJob } from "../services/queue/processors/followUp.processor.js";
 import { processAseActionJob } from "../services/queue/processors/aseAction.processor.js";
 import { processCadenceStepJob } from "../services/queue/processors/cadenceStep.processor.js";
+import { processProspectingJob } from "../services/queue/processors/prospecting.processor.js";
 
 let shuttingDown = false;
 
@@ -31,6 +32,7 @@ export function startQueueWorkers() {
         [QUEUE_NAMES.FOLLOW_UP, processFollowUpJob],
         [QUEUE_NAMES.ASE_ACTIONS, processAseActionJob],
         [QUEUE_NAMES.ASE_CADENCE, processCadenceStepJob],
+        [QUEUE_NAMES.PROSPECTING, processProspectingJob],
     ]
         .filter(([name]) => !skipped.has(name))
         .map(([name, processor]) => createQueueWorker(name, processor))

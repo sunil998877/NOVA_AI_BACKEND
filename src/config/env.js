@@ -240,6 +240,8 @@ export const env = {
     leadsApiUserId: (process.env.LEADS_API_USER_ID || "1").trim(),
     leadsApiOrgId: Number(process.env.LEADS_API_ORG_ID || 1),
     aseMlUrl: (process.env.ASE_ML_URL || "http://127.0.0.1:8091").trim(),
+    prospectingUrl: (process.env.PROSPECTING_SERVICE_URL || "http://127.0.0.1:8092").trim(),
+    prospectingServiceSecret: (process.env.PROSPECTING_SERVICE_SECRET || "").trim(),
     redis: redisConfig,
     redisUrl: redisConfig.url || "",
     queueRole: String(process.env.ASE_QUEUE_ROLE || "all").toLowerCase(),

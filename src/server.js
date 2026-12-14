@@ -13,6 +13,7 @@ import { app } from "./app.js";
 import { initSocketServer } from "./socket/socketServer.js";
 import { aseScheduler } from "./services/ase/scheduler.service.js";
 import { ensureMlService, stopMlService } from "./services/ase/brain/mlServiceProcess.js";
+import { ensureProspectingService, stopProspectingService } from "./services/prospecting/prospectingServiceProcess.js";
 import { emailReplyListener } from "./services/ase/emailReplyListener.service.js";
 import { followUpScheduler } from "./services/followup/followUpScheduler.service.js";
 import { getRedis, isRedisConfigured, shouldRunQueueWorkers } from "./config/redis.js";
@@ -45,8 +46,10 @@ const startServer = () => {
     });
 
     const mlReady = ensureMlService();
+    const prospectingReady = ensureProspectingService();
     const shutdown = async () => {
         stopMlService();
+        stopProspectingService();
         emailReplyListener.stop();
         followUpScheduler.stop();
         await jobQueue.close().catch(() => { });
@@ -70,6 +73,7 @@ const startServer = () => {
                 getRedis();
             }
             await mlReady;
+            await prospectingReady.catch(() => {});
             aseScheduler.start();
             emailReplyListener.start();
             followUpScheduler.start();
