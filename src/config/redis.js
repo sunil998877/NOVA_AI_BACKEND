@@ -51,7 +51,7 @@ export function redisConnectionOptions(kind = "shared") {
         kind,
         maxRetriesPerRequest: null,
         enableReadyCheck: true,
-        connectTimeout: 8000,
+        connectTimeout: 15000,
         family: Number(process.env.REDIS_FAMILY || 4),
         tls,
     };
@@ -86,7 +86,8 @@ export function createRedisConnection(kind = "shared") {
         maxRetriesPerRequest: isCache ? 1 : options.maxRetriesPerRequest,
         enableReadyCheck: options.enableReadyCheck,
         connectTimeout: options.connectTimeout,
-        ...(isCache ? { commandTimeout: 3000 } : {}),
+        keepAlive: 10000,
+        ...(isCache ? { commandTimeout: 12000 } : {}),
         family: options.family,
         tls: options.tls,
         lazyConnect: false,

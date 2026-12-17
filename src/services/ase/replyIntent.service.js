@@ -10,7 +10,7 @@ export const REVIEW_FLAGS = Object.freeze({
     PROMPT_INJECTION: "PROMPT_INJECTION",
 });
 
-const OPT_OUT = /\b(unsubscribe|opt[\s-]?out|remove me|take me off|stop (emailing|e-?mailing|contacting|messaging|calling|sending)|do not (contact|email|e-?mail|call|message)|don'?t (contact|email|e-?mail|call|message) (me|us)|no (more|further) (emails?|messages|contact)|dnc)\b/i;
+const OPT_OUT = /\b(unsubscribe|opt[\s-]?out|remove me|take me off|stop (emailing|e-?mailing|contacting|messaging|calling|sending)|do not (contact|email|e-?mail|call|message)|don'?t (contact|email|e-?mail|call|message) (me|us)|no (more|further) (emails?|messages|contact)|dnc)\b|^\s*(?:please\s+)?stop[.!\s]*$/i;
 const COMPLAINT = /\b(spam(ming)?|harass(ing|ment)?|how did you get my (email|e-?mail|number|details|data|contact)|reported (you|this)|report(ing)? (you|this) (to|as)|this is (illegal|unacceptable|ridiculous)|complain(t|ing)?|annoying|rude|unsolicited)\b/i;
 const LEGAL = /\b(legal(ly)?|lawyer|attorney|lawsuit|sue|court|gdpr|ccpa|dpdp|data protection|privacy (policy|law|notice)|dpa\b|terms (and|&) conditions|liabilit(y|ies)|indemnif\w*|soc ?2|iso ?27001|hipaa|compliance (certificate|report|documentation))\b/i;
 const AUTO_REPLY = /\b(out of (the )?office|auto(matic)?[\s-]?reply|away from (my )?(desk|email|office)|on (annual |parental |maternity |paternity |sick )?leave|on vacation|on holiday|limited access to (email|e-?mail)|i (will|'ll) be back (on|by)|returning on)\b/i;

@@ -14,11 +14,12 @@ export const generateFollowups = asyncHandler(async (req, res) => {
 
     const completion = await client.chat.completions.create({
         model: "gpt-4o-mini",
+        response_format: { type: "json_object" },
         messages: [
             {
                 role: "system",
                 content:
-                    "You are NOVA. Write exactly 4 follow-up emails as a JSON array of objects with subject and body. No extra commentary.",
+                    "You are NOVA. Write exactly 4 follow-up emails as JSON {\"followups\": [{\"subject\": \"...\", \"body\": \"...\"}]}. No extra commentary.",
             },
             {
                 role: "user",
@@ -27,7 +28,10 @@ export const generateFollowups = asyncHandler(async (req, res) => {
         ],
     });
 
-    const raw = completion.choices[0]?.message?.content || "[]";
+    const rawContent = String(completion.choices[0]?.message?.content || "[]").trim();
+    const raw = rawContent.startsWith("```")
+        ? rawContent.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim()
+        : rawContent;
     let data;
     try {
         const parsed = JSON.parse(raw);

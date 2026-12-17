@@ -11,6 +11,7 @@ import {
 import { LeadIntakeService } from "../../services/leads/leadIntake.service.js";
 import {
     analyzeOnboardingWebsite,
+    autoStartOnboardingProspecting,
     cancelProspectingCampaign,
     completeOnboardingState,
     createProspectingCampaign,
@@ -74,6 +75,12 @@ export const analyzeWebsite = asyncHandler(async (req, res) => {
     }
     const result = await analyzeOnboardingWebsite(websiteUrl, String(req.body?.company_name || "").trim());
     return res.status(200).json({ data: result });
+});
+
+export const runAutoProspecting = asyncHandler(async (req, res) => {
+    const orgId = Number(req.user.organization_id || 1);
+    const data = await autoStartOnboardingProspecting(orgId, req.user.id, null, req.body || {});
+    return res.status(200).json({ data });
 });
 
 export const listCampaigns = asyncHandler(async (req, res) => {

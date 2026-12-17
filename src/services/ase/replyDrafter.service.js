@@ -1,6 +1,7 @@
 import { query } from "../../config/db.js";
 import { env } from "../../config/env.js";
 import { createChatCompletion } from "../../controllers/OpenAI/client.js";
+import { handleReplyViaSellbird, isSellbirdEnabled } from "../sellbird/sellbirdBridge.service.js";
 import { REPLY_INTENTS, REPLY_ROUTES } from "../../schema/inbound-email.schema.js";
 import { formatFirstName } from "../../utils/outreachEmail.js";
 import { isGroundedResearch } from "./companyResearch.service.js";
@@ -320,7 +321,38 @@ export async function generateReplyDraft({ lead, inbound, classification, seller
     let usedFacts = [];
     let method = "template";
 
-    if (client) {
+    if (client && isSellbirdEnabled()) {
+        try {
+            const handled = await handleReplyViaSellbird({
+                subject: inbound.subject || "",
+                body: inbound.body_text || "",
+                lead: {
+                    id: lead.id || null,
+                    first_name: firstName || "",
+                    company: lead.company || research?.company || "",
+                    email: lead.email || "",
+                },
+                history: (history || []).map((h) => ({
+                    direction: h.direction,
+                    subject: h.subject,
+                    text: h.text,
+                    at: h.at,
+                })),
+                seller: seller || {},
+                stage: String(intent || "engaged").toLowerCase(),
+            });
+            if (handled?.ok && handled.should_reply && handled.reply_body) {
+                const bodyText = String(handled.reply_body).trim();
+                const sig = signature(seller);
+                text = /best regards/i.test(bodyText) ? bodyText : `${bodyText}\n\n${sig}`;
+                method = "sellbird_handler";
+            }
+        } catch {
+            text = "";
+        }
+    }
+
+    if (!text && client) {
         try {
             const response = await createChatCompletion(client, {
                 model: process.env.ASE_REPLY_MODEL || undefined,

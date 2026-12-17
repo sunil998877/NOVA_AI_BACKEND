@@ -12,7 +12,6 @@ from .provider_interface import AIProvider, AIResponse
 
 REQUIRED_CLAUDE_FLAGS = (
     "--safe-mode",
-    "--setting-sources",
     "--no-session-persistence",
     "--disable-slash-commands",
     "--strict-mcp-config",
@@ -129,8 +128,6 @@ class ClaudeCliProvider(AIProvider):
             "",
             "--strict-mcp-config",
             "--safe-mode",
-            "--setting-sources",
-            "",
             "--disable-slash-commands",
             "--no-session-persistence",
         ]

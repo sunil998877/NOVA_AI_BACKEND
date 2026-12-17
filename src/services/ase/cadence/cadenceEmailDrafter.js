@@ -13,6 +13,7 @@ import {
 } from "../emailEngine/salesEmailEngine.service.js";
 import { composeProfessionalFallbackEmail } from "../emailEngine/professionalEmailComposer.js";
 import { NOVA_CAPABILITIES } from "../emailEngine/productKnowledge.js";
+import { applySellbirdExactFormat, cleanLeadCompanyName, draftViaSellbird, isSellbirdExactFormatEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled } from "../../sellbird/sellbirdBridge.service.js";
 
 const PURPOSE_BRIEF = {
     [STEP_PURPOSE.FIRST_TOUCH_EMAIL]: "Write a personalized cold first-touch outreach email. Introduce the sender and NOVA AI naturally, explain why we are reaching out, highlight a relevant industry challenge using only verified facts (or conditional phrasing when research is unavailable), and explain how NOVA AI helps (AI-powered prospect research, personalized email campaigns, automated follow-ups, engagement tracking, AI voice calling). Include one clear, non-aggressive CTA. Never mention any missed call or prior conversation.",
@@ -358,6 +359,35 @@ export async function draftCadenceEmail(
     if (isMissedCallPurpose(purpose) && isConnectedCallOutcome(callOutcome)) {
         throw new Error(`Cannot generate a missed-call email for connected call outcome: ${callOutcome}`);
     }
+    const leadMeta = typeof lead?.metadata === "string"
+        ? (() => { try { return JSON.parse(lead.metadata); } catch { return {}; } })()
+        : (lead?.metadata || {});
+    const verStatus = String(leadMeta?.email_verification_status || "").trim().toLowerCase();
+    const isProspected = String(lead?.source || "").toUpperCase() === "SELLBIRD_PROSPECTING" || Boolean(leadMeta?.prospecting_source);
+    const writableStatuses = new Set(["verified", "deliverable", "risky", "catch_all"]);
+    if ((verStatus || isProspected) && !writableStatuses.has(verStatus)) {
+        return {
+            purpose,
+            callOutcome: callOutcome || null,
+            subject: "",
+            text: "",
+            html: "",
+            generator: "blocked_unverified",
+            grounding: "conservative",
+            research_confidence: 0,
+            qualityChecks: { eligibleToSend: false, issues: ["UNVERIFIED_OR_INVALID_EMAIL"] },
+            quality_score: 0,
+            quality_band: "LOW",
+            quality_breakdown: null,
+            validation_warnings: ["UNVERIFIED_OR_INVALID_EMAIL"],
+            hard_gate: { passed: false, failures: ["UNVERIFIED_OR_INVALID_EMAIL"] },
+            generation_status: "BLOCKED_COMPLIANCE",
+            needsReview: false,
+            reviewReasons: ["UNVERIFIED_OR_INVALID_EMAIL"],
+            blocked: true,
+            draftedAt: new Date().toISOString(),
+        };
+    }
     const playbook = await getActivePlaybook(Number(lead.organization_id || 0)).catch(() => null);
     const seller = playbook ? playbookFactsForAi(playbook) : {};
     const senderName = senderOverride || seller.senderName || env.novaSenderName || "NOVA AI";
@@ -399,6 +429,55 @@ export async function draftCadenceEmail(
     };
 
     const client = grounded ? getOpenAiClient() : null;
+    if (isSellbirdWriterEnabled() && !isMissedCallPurpose(purpose)) {
+        const domain = research?.domain || (lead.email?.includes("@") ? lead.email.split("@")[1] : "");
+        const safeCompany = cleanLeadCompanyName(company, domain);
+        const senderDomain = env.smtp?.from?.includes("@") ? env.smtp.from.split("@")[1] : "";
+        const sellbirdDraft = await draftViaSellbird({
+            lead: {
+                id: lead?.id || null,
+                first_name: firstName !== "there" ? firstName : "",
+                company: safeCompany,
+                email: lead?.email || "",
+                title: lead?.title || "",
+            },
+            research: research || (domain ? { company: safeCompany, domain } : {}),
+            seller: {
+                company: brandName,
+                product_name: brandName,
+                sender_name: senderName,
+                ...seller,
+            },
+            step_purpose: String(purpose || "first_touch").toLowerCase(),
+            sender_domain: senderDomain,
+        });
+        if (sellbirdDraft?.ok && sellbirdDraft.subject && sellbirdDraft.body) {
+            const stripped = stripSignoff(String(sellbirdDraft.body)).replace(/\n+(?:—|--|-)\s*[^\n]{1,60}\s*$/i, "").trim();
+            const cleaned = isSellbirdExactFormatEnabled()
+                ? (() => {
+                    const exactText = applySellbirdExactFormat(stripped, { sellerName: senderName });
+                    return {
+                        subject: String(sellbirdDraft.subject || "").trim(),
+                        text: exactText,
+                        html: isSellbirdPlainTextEnabled() ? "" : bodyToHtml(exactText),
+                    };
+                })()
+                : sanitizeOutreachEmail({
+                    subject: sellbirdDraft.subject,
+                    text: stripped,
+                }, senderName);
+            const quality = check(cleaned);
+            return finalize(cleaned, {
+                purpose,
+                callOutcome,
+                quality,
+                research,
+                grounded,
+                generator: "sellbird_claude",
+                engineScore: score(cleaned),
+            });
+        }
+    }
     if (client) {
         try {
             const ai = await writeWithAi({
@@ -444,7 +523,11 @@ function finalize(email, { purpose = null, callOutcome = null, quality, research
     const reviewReasons = [];
     if (!grounded) reviewReasons.push("WEAK_RESEARCH");
     if (!quality.eligibleToSend) reviewReasons.push(...quality.issues);
-    const warnings = (engineScore?.validation_warnings || []).filter((w) => w !== "SHORTER_THAN_GUIDELINE");
+    const warnings = (engineScore?.validation_warnings || []).filter((w) => {
+        if (w === "SHORTER_THAN_GUIDELINE") return false;
+        if (generator === "sellbird_claude" && (w === "NO_CLEAR_VALUE_PROPOSITION" || w === "BRAND_NOT_NAMED")) return false;
+        return true;
+    });
     const qualityStatus = String(research?.qualityStatus || "").toUpperCase();
     const researchConfidence = qualityStatus === "VERIFIED"
         ? 90
@@ -576,7 +659,11 @@ export async function enrichCadenceDraftScores(lead, draft) {
             text: draft.text,
             allowFollowUpReference: isMissedCallPurpose(draft.purpose),
         });
-        const warnings = (engineScore?.validation_warnings || []).filter((w) => w !== "SHORTER_THAN_GUIDELINE");
+        const warnings = (engineScore?.validation_warnings || []).filter((w) => {
+            if (w === "SHORTER_THAN_GUIDELINE") return false;
+            if (draft?.generator === "sellbird_claude" && (w === "NO_CLEAR_VALUE_PROPOSITION" || w === "BRAND_NOT_NAMED")) return false;
+            return true;
+        });
         const qualityStatus = String(research?.qualityStatus || "").toUpperCase();
         const researchConfidence = draft.research_confidence ?? (
             qualityStatus === "VERIFIED" ? 90 : (qualityStatus === "ACCEPTABLE" ? 75 : (grounded ? 75 : 40))

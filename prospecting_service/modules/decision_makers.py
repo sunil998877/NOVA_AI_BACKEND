@@ -101,6 +101,7 @@ def extract_from_jsonld(html: str, source_url: str) -> List[Dict[str, Any]]:
                             "job_title": title,
                             "seniority": _classify_seniority(title),
                             "profile_url": str(item.get("sameAs") or ""),
+                            "phone": str(item.get("telephone") or "").strip(),
                             "source": "schema_org",
                             "source_url": source_url,
                             "confidence": 0.90,

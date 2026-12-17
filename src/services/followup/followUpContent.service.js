@@ -1,5 +1,6 @@
 import { getOpenAiClient } from "../../controllers/OpenAI/client.js";
 import { tryPlaybookEmail, followupTypeForStep } from "../ase/salesPlaybook.service.js";
+import { applySellbirdExactFormat, cleanLeadCompanyName, draftViaSellbird, handleReplyViaSellbird, isSellbirdEnabled, isSellbirdExactFormatEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled } from "../sellbird/sellbirdBridge.service.js";
 
 function shouldBypassAi(options = {}) {
     if (options.forceDeterministic) return true;
@@ -27,6 +28,42 @@ export const followUpContentService = {
         const targetAudience = research.targetAudience || company;
 
         if (!shouldBypassAi(options)) {
+            if (isSellbirdWriterEnabled() && stepNumber !== 4) {
+                const domain = research.domain || (safeLead.email?.includes("@") ? safeLead.email.split("@")[1] : "");
+                const cleanCompany = cleanLeadCompanyName(company, domain) || company;
+                const sbDraft = await draftViaSellbird({
+                    lead: {
+                        id: safeLead.id || null,
+                        first_name: firstName !== "there" ? firstName : "",
+                        company: cleanCompany,
+                        email: safeLead.email || "",
+                        title: safeLead.title || "",
+                    },
+                    research: Object.keys(research).length ? research : (domain ? { company: cleanCompany, domain } : {}),
+                    seller: {
+                        company: senderName,
+                        product_name: senderName,
+                        sender_name: senderName,
+                    },
+                    step_purpose: `follow_up_${stepNumber}`,
+                });
+                if (sbDraft?.ok && sbDraft.subject && sbDraft.body) {
+                    const exactMode = isSellbirdExactFormatEnabled();
+                    const text = exactMode
+                        ? applySellbirdExactFormat(sbDraft.body, { sellerName: senderName })
+                        : `${String(sbDraft.body).trim()}\n\nBest regards,\n${senderName}`;
+                    return {
+                        subject: stepNumber === 1 && !sbDraft.subject.toLowerCase().startsWith("re:")
+                            ? `Re: ${initialSubject}`
+                            : sbDraft.subject,
+                        text,
+                        html: exactMode && isSellbirdPlainTextEnabled()
+                            ? ""
+                            : `<p>${text.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`,
+                        videoConcept: null,
+                    };
+                }
+            }
             const client = getOpenAiClient();
             if (client) {
                 try {
@@ -176,6 +213,33 @@ JSON output: { "subject": "Re: ${ctx.initialSubject}", "text": "...", "html": "<
             .trim();
 
         if (!shouldBypassAi(options)) {
+            if (isSellbirdEnabled()) {
+                try {
+                    const handled = await handleReplyViaSellbird({
+                        subject: replySubject,
+                        body: replyText,
+                        lead: {
+                            id: safeLead.id || null,
+                            first_name: firstName !== "there" ? firstName : "",
+                            company,
+                            email: safeLead.email || "",
+                        },
+                        seller: {
+                            company: senderName,
+                            sender_name: senderName,
+                        },
+                        stage: "engaged",
+                    });
+                    if (handled?.ok && handled.should_reply && handled.reply_body) {
+                        const text = clean(`${handled.reply_body.trim()}\n\nBest regards,\n${senderName}`);
+                        return {
+                            subject: handled.reply_subject || subject,
+                            text,
+                            html: `<p>${text.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`,
+                        };
+                    }
+                } catch (_) {}
+            }
             const client = getOpenAiClient();
             if (client) {
                 try {

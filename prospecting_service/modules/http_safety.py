@@ -66,11 +66,16 @@ def normalize_website_url(url_or_domain: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path or ''}"
 
 
+DNS64_WELL_KNOWN_NET = ipaddress.ip_network("64:ff9b::/96")
+
+
 def is_blocked_ip(ip_str: str) -> bool:
     try:
         ip = ipaddress.ip_address(ip_str)
     except ValueError:
         return True
+    if isinstance(ip, ipaddress.IPv6Address) and ip in DNS64_WELL_KNOWN_NET:
+        ip = ipaddress.IPv4Address(ip.packed[-4:])
     return (
         ip.is_private
         or ip.is_loopback

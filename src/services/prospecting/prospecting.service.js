@@ -20,10 +20,12 @@ import { getOrgPlaybook, saveOrgPlaybook } from "../ase/salesPlaybook.service.js
 import { addQueueJob, QUEUE_NAMES } from "../queue/queue.registry.js";
 import { JOB_NAMES } from "../queue/queue.constants.js";
 import { ensureProspectingService } from "./prospectingServiceProcess.js";
+import { isSellbirdB2bAutoOutreachEnabled } from "../sellbird/sellbirdBridge.service.js";
 
 const DEFAULT_PROVIDER_CATALOG = [
     { provider_key: "osm", category: "discovery", label: "OpenStreetMap (Overpass)", requires_secret: false },
     { provider_key: "serper", category: "discovery", label: "Serper Google Search", requires_secret: true, secret_fields: ["api_key"] },
+    { provider_key: "tavily", category: "discovery", label: "Tavily Web Search", requires_secret: true, secret_fields: ["api_key"] },
     { provider_key: "tinyfish", category: "discovery", label: "TinyFish Web Search", requires_secret: true, secret_fields: ["api_key"] },
     { provider_key: "dataforseo", category: "discovery", label: "DataForSEO SERP", requires_secret: true, secret_fields: ["login", "password"] },
     { provider_key: "apollo", category: "discovery", label: "Apollo.io B2B Search", requires_secret: true, secret_fields: ["api_key"] },
@@ -173,6 +175,81 @@ export function validateCompleteOnboarding(profile = {}) {
     return missing;
 }
 
+const ENV_PROVIDER_PRIORITY = ["serper", "tavily", "apollo", "tinyfish", "dataforseo", "osm"];
+
+function collectEnvProviderSecrets() {
+    const out = {};
+    if (process.env.SERPER_API_KEY) out.serper = { api_key: process.env.SERPER_API_KEY.trim() };
+    if (process.env.TAVILY_API_KEY) out.tavily = { api_key: process.env.TAVILY_API_KEY.trim() };
+    if (process.env.TINYFISH_API_KEY) out.tinyfish = { api_key: process.env.TINYFISH_API_KEY.trim() };
+    if (process.env.DATAFORSEO_LOGIN && process.env.DATAFORSEO_PASSWORD) {
+        out.dataforseo = { login: process.env.DATAFORSEO_LOGIN.trim(), password: process.env.DATAFORSEO_PASSWORD.trim() };
+    }
+    if (process.env.APOLLO_API_KEY) out.apollo = { api_key: process.env.APOLLO_API_KEY.trim() };
+    if (process.env.HUNTER_API_KEY) out.hunter = { api_key: process.env.HUNTER_API_KEY.trim() };
+    if (process.env.REOON_API_KEY) out.reoon = { api_key: process.env.REOON_API_KEY.trim() };
+    if (process.env.ZEROBOUNCE_API_KEY) out.zerobounce = { api_key: process.env.ZEROBOUNCE_API_KEY.trim() };
+    return out;
+}
+
+function resolveEffectiveDiscoveryProviders(configured = [], secretsMap = {}) {
+    const base = Array.isArray(configured) && configured.length ? [...configured] : ["osm"];
+    const envDiscovery = ENV_PROVIDER_PRIORITY.filter((key) => key !== "osm" && secretsMap[key]);
+    const combined = [...envDiscovery, ...base];
+    return [...new Set(combined)];
+}
+
+export async function autoStartOnboardingProspecting(orgId, userId, profile = null, options = {}) {
+    let activeProfile = profile || await ProspectingProfile.findByOrg(orgId);
+    if (!activeProfile) {
+        const err = new Error("Onboarding profile must be saved before starting discovery");
+        err.statusCode = 400;
+        throw err;
+    }
+    const nextIcp = options.icp_config
+        ? { ...(activeProfile.icp_config || {}), ...options.icp_config }
+        : (activeProfile.icp_config || {});
+    if (options.save_icp && options.icp_config) {
+        const saved = await saveOnboardingState(orgId, userId, { icp_config: nextIcp, sync_playbook: false });
+        if (saved?.profile) activeProfile = saved.profile;
+    }
+    const sigCfg = activeProfile.signals_contact_config || {};
+    const requestedProviders = Array.isArray(options.discovery_providers) && options.discovery_providers.length
+        ? options.discovery_providers
+        : sigCfg.discovery_sources;
+    const providers = resolveEffectiveDiscoveryProviders(requestedProviders, collectEnvProviderSecrets());
+    const targetCount = Math.max(1, Math.min(Number(options.targetCount || options.target_count || sigCfg.target_companies || 10), 50));
+    const minScore = Math.max(0, Math.min(Number(options.minScore ?? options.min_qualification_score ?? sigCfg.min_qualification_score ?? 60), 100));
+    const tz = process.env.DEFAULT_CAMPAIGN_TIMEZONE || process.env.ASE_CALLING_TIMEZONE || "Asia/Kolkata";
+    const stamp = new Intl.DateTimeFormat("en-IN", {
+        timeZone: tz,
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true,
+    }).format(new Date()).replace(/\b(am|pm)\b/gi, (m) => m.toUpperCase());
+    const campaign = await createProspectingCampaign(orgId, userId, {
+        name: options.name || `Auto Discovery ${stamp} IST`,
+        dry_run: options.dry_run === true ? true : false,
+        auto_import: options.auto_import === false ? false : true,
+        target_count: targetCount,
+        min_qualification_score: minScore,
+        discovery_providers: providers,
+        icp_snapshot: nextIcp,
+        signals_snapshot: sigCfg,
+        outreach_snapshot: activeProfile.outreach_config || {},
+    });
+    const started = await startProspectingCampaign(orgId, campaign.id, userId);
+    return {
+        campaignId: campaign.id,
+        jobId: started.job?.id || null,
+        status: started.campaign?.status || "RUNNING",
+        queueMode: started.queueMode || "inline",
+    };
+}
+
 export async function completeOnboardingState(orgId, userId, body = {}) {
     const existing = await ProspectingProfile.findByOrg(orgId);
     const mergedProfile = {
@@ -188,11 +265,22 @@ export async function completeOnboardingState(orgId, userId, body = {}) {
         err.missing = missing;
         throw err;
     }
-    return saveOnboardingState(orgId, userId, {
+    const saved = await saveOnboardingState(orgId, userId, {
         ...mergedProfile,
         onboarding_step: 4,
         onboarding_completed: true,
     });
+    let prospectingRun = null;
+    if (body.auto_start_prospecting !== false) {
+        prospectingRun = await autoStartOnboardingProspecting(orgId, userId, saved.profile).catch((err) => ({
+            status: "FAILED",
+            error: err.message,
+        }));
+    }
+    return {
+        ...saved,
+        prospectingRun,
+    };
 }
 
 export async function saveOnboardingState(orgId, userId, body = {}) {
@@ -276,6 +364,28 @@ export async function createProspectingCampaign(orgId, userId, data = {}) {
     });
 }
 
+const PROSPECT_BACKLOG = 20;
+const WRITABLE_VERIFICATION_STATUSES = new Set(["verified", "deliverable", "risky", "catch_all"]);
+const PUBLIC_EMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "live.com", "proton.me", "protonmail.com"]);
+
+export async function checkUnusableProspectBacklog(orgId) {
+    try {
+        const rows = await query(
+            `SELECT
+                SUM(CASE WHEN email_verification_status IN ('verified', 'deliverable', 'risky', 'catch_all') THEN 1 ELSE 0 END) AS usable_count,
+                SUM(CASE WHEN email IS NULL OR email = '' OR email_verification_status IS NULL OR email_verification_status IN ('invalid', 'unknown', 'guess') THEN 1 ELSE 0 END) AS unusable_count
+             FROM discovered_contacts
+             WHERE organization_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)`,
+            [Number(orgId)]
+        );
+        const usable = Number(rows[0]?.usable_count || 0);
+        const unusable = Number(rows[0]?.unusable_count || 0);
+        return { paused: usable === 0 && unusable >= PROSPECT_BACKLOG, usable, unusable };
+    } catch {
+        return { paused: false, usable: 0, unusable: 0 };
+    }
+}
+
 export async function startProspectingCampaign(orgId, campaignId, userId = null) {
     const campaign = await ProspectingCampaign.findById(campaignId, orgId);
     if (!campaign) {
@@ -290,6 +400,16 @@ export async function startProspectingCampaign(orgId, campaignId, userId = null)
         const err = new Error("Cancelled campaigns cannot be restarted");
         err.statusCode = 409;
         throw err;
+    }
+    const backlog = await checkUnusableProspectBacklog(orgId);
+    if (backlog.paused) {
+        const msg = `Paused prospecting after ${backlog.unusable} unusable prospects in 24h without a verified/catch-all email. Add or refill an email verifier key (REOON_API_KEY / ZEROBOUNCE_API_KEY / HUNTER_API_KEY).`;
+        const paused = await ProspectingCampaign.updateById(campaign.id, orgId, {
+            status: "PAUSED",
+            paused_at: new Date(),
+            last_error: msg,
+        });
+        return { campaign: paused, paused: true, reason: "PROSPECT_BACKLOG", unusable: backlog.unusable };
     }
 
     const updated = await ProspectingCampaign.updateById(campaign.id, orgId, {
@@ -376,6 +496,19 @@ export async function executeCampaignPipeline(orgId, campaignId, jobId, userId =
         }
         return { skipped: true, status: campaign?.status || "MISSING" };
     }
+    const backlog = await checkUnusableProspectBacklog(orgId);
+    if (backlog.paused) {
+        const msg = `Paused prospecting after ${backlog.unusable} unusable prospects in 24h without a verified/catch-all email. Add or refill an email verifier key (REOON_API_KEY / ZEROBOUNCE_API_KEY / HUNTER_API_KEY).`;
+        await ProspectingCampaign.updateById(campaign.id, orgId, {
+            status: "PAUSED",
+            paused_at: new Date(),
+            last_error: msg,
+        }).catch(() => {});
+        if (jobId) {
+            await ProspectingJob.updateById(jobId, orgId, { status: "PAUSED", error_message: msg }).catch(() => {});
+        }
+        return { paused: true, reason: "PROSPECT_BACKLOG", unusable: backlog.unusable };
+    }
 
     if (jobId) {
         await ProspectingJob.updateById(jobId, orgId, {
@@ -386,10 +519,22 @@ export async function executeCampaignPipeline(orgId, campaignId, jobId, userId =
     }
 
     try {
-        const [profile, suppressions, providers] = await Promise.all([
+        const [profile, suppressions, providers, existingDomainRows, existingLeadDomainRows] = await Promise.all([
             ProspectingProfile.findByOrg(orgId),
             Suppression.list(orgId, { limit: 1000 }).catch(() => []),
             ProspectingProviderConfig.list(orgId, true),
+            query(
+                "SELECT DISTINCT domain FROM discovered_companies WHERE organization_id = ? AND domain IS NOT NULL AND domain != ''",
+                [Number(orgId)]
+            ).catch(() => []),
+            query(
+                `SELECT DISTINCT LOWER(SUBSTRING_INDEX(email, '@', -1)) AS domain
+                 FROM leads WHERE organization_id = ? AND email LIKE '%@%'
+                 UNION
+                 SELECT DISTINCT LOWER(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.company_domain'))) AS domain
+                 FROM leads WHERE organization_id = ? AND JSON_EXTRACT(metadata, '$.company_domain') IS NOT NULL`,
+                [Number(orgId), Number(orgId)]
+            ).catch(() => []),
         ]);
 
         const suppressedDomains = suppressions
@@ -397,21 +542,39 @@ export async function executeCampaignPipeline(orgId, campaignId, jobId, userId =
             .map((s) => String(s.value || "").toLowerCase().trim())
             .filter(Boolean);
 
-        const providerSecrets = {};
+        const knownDomains = [...existingDomainRows, ...existingLeadDomainRows]
+            .map((r) => String(r.domain || "").toLowerCase().trim().replace(/^www\./, ""))
+            .filter((d) => d && !PUBLIC_EMAIL_DOMAINS.has(d));
+
+        const baseIcp = Object.keys(campaign.icp_snapshot || {}).length ? campaign.icp_snapshot : (profile?.icp_config || {});
+        const effectiveIcp = {
+            ...baseIcp,
+            excluded_companies: [
+                ...new Set([
+                    ...(Array.isArray(baseIcp.excluded_companies) ? baseIcp.excluded_companies : []),
+                    ...knownDomains,
+                ]),
+            ],
+        };
+
+        const providerSecrets = collectEnvProviderSecrets();
         const providerSettings = {};
         for (const p of providers) {
-            if (p.secrets && Object.keys(p.secrets).length) providerSecrets[p.provider_key] = p.secrets;
+            if (p.secrets && Object.keys(p.secrets).length) {
+                providerSecrets[p.provider_key] = { ...(providerSecrets[p.provider_key] || {}), ...p.secrets };
+            }
             if (p.settings && Object.keys(p.settings).length) providerSettings[p.provider_key] = p.settings;
         }
+        const effectiveProviders = resolveEffectiveDiscoveryProviders(campaign.discovery_providers, providerSecrets);
 
         const result = await callPythonProspecting("/v1/pipeline/run", {
             organization_id: Number(orgId),
             campaign_id: Number(campaignId),
             company_info: profile?.company_info || {},
-            icp_config: Object.keys(campaign.icp_snapshot || {}).length ? campaign.icp_snapshot : (profile?.icp_config || {}),
+            icp_config: effectiveIcp,
             signals_contact_config: Object.keys(campaign.signals_snapshot || {}).length ? campaign.signals_snapshot : (profile?.signals_contact_config || {}),
             outreach_config: Object.keys(campaign.outreach_snapshot || {}).length ? campaign.outreach_snapshot : (profile?.outreach_config || {}),
-            providers: campaign.discovery_providers?.length ? campaign.discovery_providers : ["osm"],
+            providers: effectiveProviders,
             provider_secrets: providerSecrets,
             provider_settings: providerSettings,
             suppressed_domains: suppressedDomains,
@@ -419,7 +582,7 @@ export async function executeCampaignPipeline(orgId, campaignId, jobId, userId =
             min_qualification_score: campaign.min_qualification_score ?? 60,
             dry_run: campaign.dry_run !== false,
             auto_import: false,
-        }, { timeoutMs: 180000 });
+        }, { timeoutMs: 300000 });
 
         const latestCamp = await ProspectingCampaign.findById(campaignId, orgId);
         if (!latestCamp || latestCamp.status === "CANCELLED" || latestCamp.status === "PAUSED") {
@@ -435,8 +598,10 @@ export async function executeCampaignPipeline(orgId, campaignId, jobId, userId =
         for (const entry of result.results || []) {
             const rawComp = entry.company || {};
             const prof = entry.profile || {};
+            const resolvedCompanyPhone = rawComp.phone || prof.primary_phone || (Array.isArray(prof.published_phones) ? prof.published_phones[0] : null) || null;
             const { record: compRecord } = await DiscoveredCompany.upsert(orgId, campaignId, {
                 ...rawComp,
+                phone: resolvedCompanyPhone,
                 profile_status: prof.status === "PROFILED" ? "PROFILED" : (prof.status === "FAILED" ? "FAILED" : "PENDING"),
                 profile_data: prof,
                 profiled_at: prof.status === "PROFILED" ? new Date() : null,
@@ -485,9 +650,14 @@ export async function executeCampaignPipeline(orgId, campaignId, jobId, userId =
             failed_imports: failedImportCount,
         };
 
+        const lastError = Array.isArray(result.errors) && result.errors.length && !(result.results || []).length
+            ? result.errors.join("; ")
+            : null;
+
         await ProspectingCampaign.updateById(campaignId, orgId, {
             status: "COMPLETED",
             stats,
+            last_error: lastError,
             completed_at: new Date(),
         });
 
@@ -534,6 +704,36 @@ export async function importQualificationToNova(orgId, qualificationId, actorUse
         throw err;
     }
 
+    const verStatus = String(contact.email_verification_status || "").toLowerCase().trim();
+    if (verStatus && !WRITABLE_VERIFICATION_STATUSES.has(verStatus)) {
+        return { status: "SKIPPED", reason: "UNVERIFIED_OR_INVALID_EMAIL", verificationStatus: verStatus };
+    }
+
+    const companyDomain = String(company?.domain || (contact.email.includes("@") ? contact.email.split("@")[1] : ""))
+        .toLowerCase()
+        .trim()
+        .replace(/^www\./, "");
+    if (companyDomain && !PUBLIC_EMAIL_DOMAINS.has(companyDomain)) {
+        const existingCompanyLead = await query(
+            `SELECT id FROM leads
+             WHERE organization_id = ?
+               AND (
+                 LOWER(JSON_UNQUOTE(JSON_EXTRACT(metadata, '$.company_domain'))) = ?
+                 OR LOWER(SUBSTRING_INDEX(email, '@', -1)) = ?
+               )
+             LIMIT 1`,
+            [Number(orgId), companyDomain, companyDomain]
+        ).catch(() => []);
+        if (existingCompanyLead.length > 0) {
+            return {
+                idempotentHit: true,
+                status: "SKIPPED",
+                reason: "COMPANY_ALREADY_IMPORTED",
+                leadId: existingCompanyLead[0].id,
+            };
+        }
+    }
+
     const rawIdem = options.idempotencyKey || `${orgId}:${qual.campaign_id || 0}:${qual.id}:${contact.email.toLowerCase()}`;
     const idempotencyKey = `prosp_${crypto.createHash("sha256").update(rawIdem).digest("hex").slice(0, 24)}`;
 
@@ -544,6 +744,10 @@ export async function importQualificationToNova(orgId, qualificationId, actorUse
 
     const profile = await ProspectingProfile.findByOrg(orgId);
     const requireApproval = profile?.outreach_config?.approval_required_first_outreach !== false;
+    const autoB2bOutreach = isSellbirdB2bAutoOutreachEnabled() && WRITABLE_VERIFICATION_STATUSES.has(verStatus);
+    const grantEmailConsent = options.consentEmail === true || autoB2bOutreach;
+    const resolvedPhone = contact.phone || company?.phone || company?.profile_data?.primary_phone || null;
+    const grantVoiceConsent = options.consentVoice === true || (autoB2bOutreach && Boolean(resolvedPhone));
 
     const leadPayload = {
         source: "SELLBIRD_PROSPECTING",
@@ -553,13 +757,15 @@ export async function importQualificationToNova(orgId, qualificationId, actorUse
         firstName: contact.first_name || "",
         lastName: contact.last_name || "",
         company: company?.name || "",
-        phone: contact.phone || company?.phone || null,
+        phone: resolvedPhone,
         priority: Math.max(1, Math.min(Number(qual.score || 50), 100)),
         tags: ["sellbird_prospecting", company?.industry || "b2b"].filter(Boolean),
-        emailConsent: options.consentEmail === true
-            ? { status: "GRANTED", source: "form", actor_user_id: actorUserId }
+        emailConsent: grantEmailConsent
+            ? { status: "GRANTED", source: autoB2bOutreach ? "api" : "form", actor_user_id: actorUserId }
             : { status: "UNKNOWN", source: "api" },
-        voiceConsent: { status: "UNKNOWN", source: "api" },
+        voiceConsent: grantVoiceConsent
+            ? { status: "GRANTED", source: "api", actor_user_id: actorUserId }
+            : { status: "UNKNOWN", source: "api" },
         whatsappConsent: { status: "UNKNOWN", source: "api" },
         segmentAttributes: {
             industry: company?.industry || "",
@@ -573,9 +779,12 @@ export async function importQualificationToNova(orgId, qualificationId, actorUse
             prospecting_qualification_id: qual.id,
             company_website: company?.website || "",
             company_domain: company?.domain || "",
+            company_city: company?.city || "",
+            company_country: company?.country || "",
             contact_job_title: contact.job_title || "",
             contact_profile_url: contact.profile_url || "",
             email_verification_status: contact.email_verification_status || "unknown",
+            phone_status: contact.phone_status || ((contact.phone || company?.phone || company?.profile_data?.primary_phone) ? "verified_website" : "missing"),
             buying_signals: signals.map((s) => ({
                 type: s.signal_type,
                 title: s.title,
@@ -598,9 +807,10 @@ export async function importQualificationToNova(orgId, qualificationId, actorUse
             organizationId: Number(orgId),
             userId: actorUserId,
             source: "SELLBIRD_PROSPECTING",
+            phoneMode: "lenient",
             updateExisting: Boolean(options.updateExisting),
             matchDomain: false,
-            autoEnroll: !requireApproval && options.consentEmail === true,
+            autoEnroll: !requireApproval && grantEmailConsent,
         });
 
         const leadId = intakeResult?.lead?.id || null;
@@ -644,17 +854,34 @@ export async function importQualificationToNova(orgId, qualificationId, actorUse
     }
 }
 
+function maskSecretValue(val) {
+    const str = String(val || "").trim();
+    if (!str) return "";
+    if (str.length <= 8) return "****";
+    return `${str.slice(0, 4)}****${str.slice(-4)}`;
+}
+
 export async function listProviderConfigs(orgId) {
     const saved = await ProspectingProviderConfig.list(orgId, false);
     const byKey = new Map(saved.map((p) => [p.provider_key, p]));
+    const envSecrets = collectEnvProviderSecrets();
     return DEFAULT_PROVIDER_CATALOG.map((item) => {
         const row = byKey.get(item.provider_key);
+        const envEntry = envSecrets[item.provider_key] || null;
+        const envKeys = envEntry ? Object.keys(envEntry) : [];
+        const configuredSecretKeys = [...new Set([...(row?.configured_secret_keys || []), ...envKeys])];
+        const envMasked = Object.fromEntries(envKeys.map((k) => [k, maskSecretValue(envEntry[k])]));
+        const maskedSecrets = { ...envMasked, ...(row?.masked_secrets || {}) };
+        const hasSecrets = configuredSecretKeys.length > 0;
+        const enabled = row
+            ? (row.enabled === false && !hasSecrets ? false : Boolean(row.enabled || hasSecrets))
+            : (item.provider_key === "osm" || hasSecrets);
         return {
             ...item,
-            enabled: row ? row.enabled : item.provider_key === "osm",
+            enabled,
             settings: row?.settings || {},
-            configured_secret_keys: row?.configured_secret_keys || [],
-            masked_secrets: row?.masked_secrets || {},
+            configured_secret_keys: configuredSecretKeys,
+            masked_secrets: maskedSecrets,
             quota_limit: row?.quota_limit ?? null,
             quota_used: row?.quota_used ?? 0,
         };
@@ -679,5 +906,7 @@ export async function getOverview(orgId) {
         getOutreachChannelReadiness(orgId),
         ProspectingCampaign.list(orgId, { limit: 10 }),
     ]);
-    return { metrics, channelReadiness: readiness, recentCampaigns: campaigns };
+    const envSecrets = collectEnvProviderSecrets();
+    const activeProviders = resolveEffectiveDiscoveryProviders(["osm"], envSecrets);
+    return { metrics, channelReadiness: readiness, recentCampaigns: campaigns, activeProviders };
 }

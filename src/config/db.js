@@ -48,7 +48,24 @@ export const getPool = () => {
 const TRANSIENT_CONNECTION_ERRORS = new Set(["ECONNRESET", "PROTOCOL_CONNECTION_LOST", "EPIPE", "ETIMEDOUT"]);
 const isReadOnly = (sql) => /^\s*(SELECT|SHOW|DESCRIBE|EXPLAIN)\b/i.test(sql);
 
+async function waitForPendingConnect() {
+    if (pool || !connectPromise) return;
+    let timer;
+    try {
+        await Promise.race([
+            connectPromise,
+            new Promise((resolve) => {
+                timer = setTimeout(resolve, 35000);
+                timer.unref?.();
+            }),
+        ]);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
 async function runStatement(sql, params) {
+    await waitForPendingConnect();
     try {
         const [result] = await getPool().execute(sql, params);
         return result;

@@ -10,6 +10,7 @@ import { resolvePublicBaseUrl } from "../../../utils/publicBaseUrl.js";
 import { bodyToHtml, sanitizeOutreachEmail, stripMarkdownStars } from "../../../utils/outreachEmail.js";
 import { isSendableDraft, recordSentOutreach, toStoredOutreachEmail } from "../emailEngine/salesEmailEngine.service.js";
 import { prepareAseTrackedHtml } from "../aseEmailTracking.js";
+import { isSellbirdExactFormatEnabled, isSellbirdPlainTextEnabled } from "../../sellbird/sellbirdBridge.service.js";
 
 export class NovaEmailAdapter extends BaseChannelAdapter {
     constructor() {
@@ -83,7 +84,10 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
             }
         }
 
-        if (subject && (bodyText || bodyHtml) && !(keepEngineText && outgoing === storedEmail && !payload.text)) {
+        const isSellbirdExact = isSellbirdExactFormatEnabled() && (outgoing?.generator === "sellbird_claude" || currentMeta.outreach_email?.generator === "sellbird_claude");
+        const plainTextOnly = isSellbirdPlainTextEnabled() && (isSellbirdExact || outgoing?.generator === "sellbird_claude");
+
+        if (subject && (bodyText || bodyHtml) && !isSellbirdExact && !(keepEngineText && outgoing === storedEmail && !payload.text)) {
             const cleaned = sanitizeOutreachEmail({ subject, text: bodyText, html: bodyHtml }, senderName);
             subject = cleaned.subject;
             bodyText = cleaned.text;
@@ -93,14 +97,14 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
         if (bodyText) {
             const forHtml = String(bodyText);
             bodyText = stripMarkdownStars(forHtml);
-            bodyHtml = bodyToHtml(forHtml);
+            bodyHtml = plainTextOnly ? null : bodyToHtml(forHtml);
         }
 
         if (lead.id && subject && (bodyText || bodyHtml) && !currentMeta.outreach_email?.subject) {
             currentMeta.outreach_email = {
                 subject,
                 text: bodyText,
-                html: bodyHtml,
+                html: bodyHtml || "",
                 written_at: new Date().toISOString(),
                 is_edited: false,
             };
@@ -109,13 +113,15 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
 
         const openToken = currentMeta.outreach_open_token || crypto.randomBytes(24).toString("hex");
         const trackingBase = await resolvePublicBaseUrl();
-        const sentEmail = { ...(outgoing || {}), subject, text: bodyText, html: bodyHtml };
+        const sentEmail = { ...(outgoing || {}), subject, text: bodyText, html: bodyHtml || "" };
         if (lead.id) {
-            const tracked = prepareAseTrackedHtml(bodyHtml, {
-                leadId: lead.id,
-                token: openToken,
-                baseUrl: trackingBase,
-            });
+            const tracked = (!plainTextOnly && bodyHtml)
+                ? prepareAseTrackedHtml(bodyHtml, {
+                    leadId: lead.id,
+                    token: openToken,
+                    baseUrl: trackingBase,
+                })
+                : { html: bodyHtml || null, linkCount: 0 };
             bodyHtml = tracked.html;
             currentMeta = {
                 ...currentMeta,

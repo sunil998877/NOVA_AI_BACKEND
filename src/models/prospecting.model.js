@@ -18,6 +18,13 @@ function serializeJson(value, fallback = null) {
     return JSON.stringify(value);
 }
 
+function toMysqlDatetime(value) {
+    if (!value) return null;
+    const d = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(d.getTime())) return null;
+    return d.toISOString().slice(0, 19).replace("T", " ");
+}
+
 function maskValue(value) {
     const text = String(value || "").trim();
     if (!text) return "";
@@ -519,7 +526,7 @@ export const DiscoveredContact = {
                     email,
                     String(data.email_pattern || ""),
                     String(data.email_verification_status || existing.email_verification_status || "unknown").toLowerCase(),
-                    data.email_verified_at || null,
+                    toMysqlDatetime(data.email_verified_at),
                     String(data.phone || ""),
                     String(data.phone_status || ""),
                     String(data.phone_country || ""),
@@ -554,7 +561,7 @@ export const DiscoveredContact = {
                 email,
                 data.email_pattern ? String(data.email_pattern).slice(0, 64) : null,
                 String(data.email_verification_status || "unknown").toLowerCase(),
-                data.email_verified_at || null,
+                toMysqlDatetime(data.email_verified_at),
                 data.phone ? String(data.phone).slice(0, 64) : null,
                 data.phone_status ? String(data.phone_status).slice(0, 32) : null,
                 data.phone_country ? String(data.phone_country).slice(0, 8) : null,

@@ -23,7 +23,7 @@ from prospecting_service.modules.discovery import (
 from prospecting_service.modules.enrichment import enrich_contacts, infer_pattern_from_published
 from prospecting_service.modules.http_safety import normalize_domain, validate_public_url
 from prospecting_service.modules.nova_client import build_idempotency_key, transfer_lead_to_nova
-from prospecting_service.modules.pipeline import run_prospecting_pipeline
+from prospecting_service.modules.pipeline import _select_published_fallback_contacts, run_prospecting_pipeline
 from prospecting_service.modules.profiler import detect_ats_boards, detect_technologies
 from prospecting_service.modules.qualification import qualify_prospect
 from prospecting_service.modules.signals import detect_buying_signals
@@ -80,12 +80,19 @@ class MockTenCompanyProvider(DiscoveryProvider):
         return items[:limit]
 
 
-def test_ssrf_and_domain_normalization():
+def test_ssrf_and_domain_normalization(monkeypatch):
     assert normalize_domain("https://www.AcmeTech.com/about") == "acmetech.com"
     assert normalize_domain("https://example.com") == ""
     assert validate_public_url("http://127.0.0.1:8080") is False
     assert validate_public_url("http://169.254.169.254/latest") is False
     assert validate_public_url("http://10.0.0.1") is False
+
+    import socket
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))])
+    assert validate_public_url("https://www.screener.in/") is True
+
+    monkeypatch.setattr(socket, "getaddrinfo", lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))])
+    assert validate_public_url("https://rebind.example.org/") is False
 
 
 def test_junk_and_exclusion_filtering():
@@ -118,6 +125,22 @@ def test_discovery_deduplicates_domains():
             DISCOVERY_PROVIDERS.pop("mock_ten", None)
 
     asyncio.run(_run())
+
+
+def test_published_email_fallback_skips_noreply_and_consumer_domains():
+    profile = {
+        "website": "https://acmelearn.com",
+        "published_emails": [
+            "noreply@acmelearn.com",
+            "founder@gmail.com",
+            "logo@2x.png",
+            "hello@acmelearn.com",
+        ],
+    }
+    contacts = _select_published_fallback_contacts(profile, "Acme Learn", "acmelearn.com", 2)
+    assert len(contacts) == 1
+    assert contacts[0]["email"] == "hello@acmelearn.com"
+    assert contacts[0]["source"] == "website_published"
 
 
 def test_profiler_tech_and_ats_detection():
@@ -361,3 +384,19 @@ def test_controlled_ten_company_dry_run_pipeline(monkeypatch):
             DISCOVERY_PROVIDERS.pop("mock_ten", None)
 
     asyncio.run(_run())
+
+
+def test_published_email_fallback_skips_noreply_and_consumer_domains():
+    profile = {
+        "website": "https://acmelearn.com",
+        "published_emails": [
+            "noreply@acmelearn.com",
+            "founder@gmail.com",
+            "logo@2x.png",
+            "hello@acmelearn.com",
+        ],
+    }
+    contacts = _select_published_fallback_contacts(profile, "Acme Learn", "acmelearn.com", 2)
+    assert len(contacts) == 1
+    assert contacts[0]["email"] == "hello@acmelearn.com"
+    assert contacts[0]["source"] == "website_published"

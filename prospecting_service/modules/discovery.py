@@ -15,10 +15,12 @@ JUNK_DOMAIN_PATTERNS = tuple(
     for p in (
         r"(^|\.)(yelp|yellowpages|superpages|manta|bbb|angi|angieslist|homeadvisor)\.",
         r"(^|\.)(facebook|instagram|twitter|x|linkedin|youtube|tiktok|pinterest)\.",
-        r"(^|\.)(indeed|glassdoor|ziprecruiter|craigslist|zillow|realtor)\.",
+        r"(^|\.)(indeed|glassdoor|ziprecruiter|craigslist|zillow|realtor|ambitionbox)\.",
         r"(^|\.)(indiamart|justdial|tradeindia|sulekha|urbanpro)\.",
         r"(^|\.)(wikipedia|reddit|quora|medium|substack|forbes|bloomberg|reuters)\.",
-        r"(^|\.)(crunchbase|techcrunch|wellfound|tracxn|pitchbook|zoominfo)\.",
+        r"(^|\.)(crunchbase|techcrunch|wellfound|tracxn|pitchbook|zoominfo|apollo|rocketreach|owler|getlatka)\.",
+        r"(^|\.)(clutch|goodfirms|g2|capterra|trustpilot|beststartup|thecompanycheck|tofler|zaubacorp|f6s|builtin)\.",
+        r"(^|\.)(aninews|economictimes|yourstory|inc42|entrackr|statista|ibef)\.",
         r"(^|\.)(google|bing|yahoo|duckduckgo|apple|microsoft)\.",
         r"\.(gov|edu|mil)$",
     )
@@ -59,9 +61,9 @@ def is_junk_company(domain: str, name: str = "", excluded_companies: List[str] |
             return True
     low_name = (name or "").strip().lower()
     if low_name:
-        if re.search(r"^\s*(top|best)\s+\d+", low_name):
+        if re.search(r"^\s*(?:the\s+)?(?:top|best)?\s*\d+\b", low_name):
             return True
-        if re.search(r"\b(directory|listings?|list of)\b", low_name):
+        if re.search(r"\b(directory|listings?|list of|companies in)\b", low_name):
             return True
     for excluded in excluded_companies or []:
         ex = str(excluded or "").strip().lower()
@@ -153,7 +155,9 @@ async def geocode_place(client: httpx.AsyncClient, place: str) -> tuple[float, f
 class OpenStreetMapProvider(DiscoveryProvider):
     key = "osm"
     ENDPOINTS = (
+        "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
         "https://overpass-api.de/api/interpreter",
+        "https://overpass.osm.ch/api/interpreter",
         "https://overpass.kumi.systems/api/interpreter",
     )
 
@@ -174,6 +178,38 @@ class OpenStreetMapProvider(DiscoveryProvider):
             tags = ["office=company", "office=it"]
         return tags[:4]
 
+    async def _query_overpass(
+        self,
+        client: httpx.AsyncClient,
+        lat: float,
+        lon: float,
+        radius_m: int,
+        tags: List[str],
+        limit: int,
+    ) -> Dict[str, Any] | None:
+        clauses = "".join(
+            f'node["{t.split("=")[0]}"="{t.split("=")[1]}"](around:{radius_m},{lat},{lon});'
+            f'way["{t.split("=")[0]}"="{t.split("=")[1]}"](around:{radius_m},{lat},{lon});'
+            for t in tags
+        )
+        query_body = f"[out:json][timeout:30];({clauses});out center {min(max(limit * 4, 40), 100)};"
+        for endpoint in self.ENDPOINTS:
+            try:
+                resp = await client.post(
+                    endpoint,
+                    content=query_body.encode("utf-8"),
+                    headers={"User-Agent": "NovaProspecting/1.0"},
+                    timeout=35.0,
+                )
+                if resp.status_code == 200:
+                    parsed = resp.json()
+                    if isinstance(parsed, dict) and isinstance(parsed.get("elements"), list):
+                        return parsed
+            except Exception:
+                await asyncio.sleep(0.8)
+                continue
+        return None
+
     async def discover(
         self,
         client: httpx.AsyncClient,
@@ -186,42 +222,42 @@ class OpenStreetMapProvider(DiscoveryProvider):
         secrets: Dict[str, str],
         settings: Dict[str, Any],
     ) -> List[DiscoveredCompanyRecord]:
-        place = ", ".join(p for p in [location, country] if p) or "Austin, USA"
-        coords = await geocode_place(client, place)
-        if not coords:
-            return []
-        lat, lon = coords
-        radius_m = int(float(settings.get("radius_km", 35)) * 1000)
+        candidate_places: List[str] = []
+        primary_place = ", ".join(p for p in [location, country] if p)
+        if primary_place:
+            candidate_places.append(primary_place)
+        if location and location not in candidate_places:
+            candidate_places.append(location)
+        if country and country not in candidate_places:
+            candidate_places.append(country)
+        if not candidate_places:
+            candidate_places.append("Austin, USA")
+
+        radius_m = int(float(settings.get("radius_km", 50)) * 1000)
         tags = self._resolve_tags(industry, keywords)
-        clauses = "".join(
-            f'node[{t.split("=")[0]}={t.split("=")[1]}](around:{radius_m},{lat},{lon});'
-            f'way[{t.split("=")[0]}={t.split("=")[1]}](around:{radius_m},{lat},{lon});'
-            for t in tags
-        )
-        query_body = f"[out:json][timeout:30];({clauses});out center {min(max(limit * 2, 10), 100)};"
 
         data = None
-        for endpoint in self.ENDPOINTS:
-            try:
-                resp = await client.post(
-                    endpoint,
-                    content=query_body.encode("utf-8"),
-                    headers={"User-Agent": "NovaProspecting/1.0"},
-                    timeout=35.0,
-                )
-                if resp.status_code == 200:
-                    parsed = resp.json()
-                    if isinstance(parsed, dict) and "elements" in parsed:
-                        data = parsed
-                        break
-            except Exception:
-                await asyncio.sleep(1.0)
+        used_place = candidate_places[0]
+        had_response = False
+        for place in candidate_places:
+            coords = await geocode_place(client, place)
+            if not coords:
                 continue
+            lat, lon = coords
+            parsed = await self._query_overpass(client, lat, lon, radius_m, tags, limit)
+            if parsed is not None:
+                had_response = True
+                used_place = place
+                data = parsed
+                if parsed.get("elements"):
+                    break
 
-        if not data:
+        if not had_response:
+            raise RuntimeError("overpass_unavailable")
+        if not data or not data.get("elements"):
             return []
 
-        results: List[DiscoveredCompanyRecord] = []
+        raw_records: List[tuple[int, DiscoveredCompanyRecord]] = []
         for el in data.get("elements") or []:
             el_tags = el.get("tags") or {}
             name = str(el_tags.get("name") or "").strip()
@@ -236,25 +272,24 @@ class OpenStreetMapProvider(DiscoveryProvider):
             phone = str(el_tags.get("phone") or el_tags.get("contact:phone") or "").strip()
             ext_id = f"osm:{el.get('type')}/{el.get('id')}"
             src_url = f"https://www.openstreetmap.org/{el.get('type')}/{el.get('id')}"
-            results.append(
-                DiscoveredCompanyRecord(
-                    name=name,
-                    domain=domain,
-                    website=website,
-                    industry=industry or el_tags.get("office") or el_tags.get("craft") or "",
-                    country=c_country,
-                    city=city,
-                    region=region,
-                    phone=phone,
-                    source="osm",
-                    source_url=src_url,
-                    external_id=ext_id,
-                    discovery_evidence={"query_place": place, "osm_tags": el_tags},
-                )
+            rec = DiscoveredCompanyRecord(
+                name=name,
+                domain=domain,
+                website=website,
+                industry=industry or el_tags.get("office") or el_tags.get("craft") or "",
+                country=c_country,
+                city=city,
+                region=region,
+                phone=phone,
+                source="osm",
+                source_url=src_url,
+                external_id=ext_id,
+                discovery_evidence={"query_place": used_place, "osm_tags": el_tags},
             )
-            if len(results) >= limit:
-                break
-        return results
+            raw_records.append((0 if website else 1, rec))
+
+        raw_records.sort(key=lambda item: item[0])
+        return [rec for _, rec in raw_records[:limit]]
 
 
 class SerperProvider(DiscoveryProvider):
@@ -285,7 +320,7 @@ class SerperProvider(DiscoveryProvider):
         resp = await client.post(
             "https://google.serper.dev/search",
             headers={"X-API-KEY": api_key, "Content-Type": "application/json"},
-            json={"q": q, "num": min(max(limit, 1), 10)},
+            json={"q": q, "num": min(max(limit * 2, 10), 20)},
         )
         if resp.status_code != 200:
             return []
@@ -486,6 +521,72 @@ class ApolloDiscoveryProvider(DiscoveryProvider):
         return out
 
 
+class TavilyDiscoveryProvider(DiscoveryProvider):
+    key = "tavily"
+
+    def is_available(self, secrets: Dict[str, str], settings: Dict[str, Any]) -> bool:
+        return bool((secrets or {}).get("api_key"))
+
+    async def discover(
+        self,
+        client: httpx.AsyncClient,
+        *,
+        industry: str,
+        location: str,
+        country: str,
+        keywords: List[str],
+        limit: int,
+        secrets: Dict[str, str],
+        settings: Dict[str, Any],
+    ) -> List[DiscoveredCompanyRecord]:
+        api_key = (secrets or {}).get("api_key", "").strip()
+        if not api_key:
+            return []
+        parts = [industry] + (keywords[:2] if keywords else []) + [location, country, "official website"]
+        q = " ".join(str(p).strip() for p in parts if str(p or "").strip())
+        if not q:
+            return []
+        resp = await client.post(
+            "https://api.tavily.com/search",
+            json={
+                "api_key": api_key,
+                "query": q,
+                "search_depth": "basic",
+                "max_results": min(max(limit * 2, 5), 15),
+                "exclude_domains": [
+                    "linkedin.com", "facebook.com", "instagram.com", "youtube.com",
+                    "wikipedia.org", "crunchbase.com", "tracxn.com", "clutch.co",
+                    "goodfirms.co", "g2.com", "glassdoor.com", "ambitionbox.com",
+                    "tofler.in", "zaubacorp.com", "beststartup.in", "thecompanycheck.com",
+                    "getlatka.com", "aninews.in", "yourstory.com", "inc42.com",
+                ],
+            },
+        )
+        if resp.status_code != 200:
+            return []
+        out: List[DiscoveredCompanyRecord] = []
+        for item in (resp.json() or {}).get("results") or []:
+            link = str(item.get("url") or "")
+            domain = normalize_domain(link)
+            if not domain:
+                continue
+            title = str(item.get("title") or domain).split("|")[0].split(" - ")[0].strip()
+            out.append(
+                DiscoveredCompanyRecord(
+                    name=title or domain,
+                    domain=domain,
+                    website=normalize_website_url(f"https://{domain}"),
+                    industry=industry,
+                    country=country,
+                    city=location,
+                    source="tavily",
+                    source_url=link,
+                    discovery_evidence={"query": q, "snippet": str(item.get("content") or "")[:300]},
+                )
+            )
+        return out
+
+
 class DirectoryDiscoveryProvider(DiscoveryProvider):
     key = "business_directory"
 
@@ -534,6 +635,7 @@ class DirectoryDiscoveryProvider(DiscoveryProvider):
 DISCOVERY_PROVIDERS: Dict[str, DiscoveryProvider] = {
     "osm": OpenStreetMapProvider(),
     "serper": SerperProvider(),
+    "tavily": TavilyDiscoveryProvider(),
     "tinyfish": TinyFishProvider(),
     "dataforseo": DataForSEOProvider(),
     "apollo": ApolloDiscoveryProvider(),
@@ -576,13 +678,25 @@ async def discover_companies(
             settings = provider_settings.get(provider_key, {})
             if not provider.is_available(secrets, settings):
                 continue
+            max_queries = 6
+            queries_run = 0
+            consecutive_empty = 0
+            stop_provider = False
             for industry in industries_list:
+                if stop_provider or len(collected) >= limit:
+                    break
                 if industry.strip().lower() in excluded_ind_set:
                     continue
                 for country in countries_list:
+                    if stop_provider or len(collected) >= limit:
+                        break
                     for loc in locations_list:
-                        if len(collected) >= limit:
+                        if stop_provider or len(collected) >= limit:
                             break
+                        if queries_run >= max_queries:
+                            stop_provider = True
+                            break
+                        queries_run += 1
                         try:
                             batch = await provider.discover(
                                 client,
@@ -596,7 +710,16 @@ async def discover_companies(
                             )
                         except Exception as exc:
                             errors.append(f"{provider_key}: {type(exc).__name__}")
+                            consecutive_empty += 1
+                            if consecutive_empty >= 2:
+                                stop_provider = True
                             continue
+                        if not batch:
+                            consecutive_empty += 1
+                            if consecutive_empty >= 2:
+                                stop_provider = True
+                            continue
+                        consecutive_empty = 0
                         for item in batch:
                             if is_junk_company(item.domain, item.name, excluded_companies):
                                 continue
@@ -617,9 +740,5 @@ async def discover_companies(
                             collected.append(item.to_dict())
                             if len(collected) >= limit:
                                 break
-                    if len(collected) >= limit:
-                        break
-                if len(collected) >= limit:
-                    break
 
     return {"companies": collected, "errors": errors}

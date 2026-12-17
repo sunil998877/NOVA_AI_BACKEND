@@ -454,7 +454,9 @@ export const saveLeadEmailDraft = asyncHandler(async (req, res) => {
     if (subject.length > 200 || text.length > 8000) return res.status(400).json({ error: "Email is too long" });
 
     const existing = lead.metadata || {};
-    const rescored = await rescoreEditedEmail(lead, { subject, text });
+    const rescored = await rescoreEditedEmail(lead, { subject, text }, {
+        preserveSellbirdFormat: existing.outreach_email?.generator === "sellbird_claude",
+    });
     if (rescored.blocked) {
         return res.status(409).json({ error: rescored.block_message, data: { blocked: true, reason: rescored.block_reason } });
     }
@@ -512,7 +514,10 @@ export const approveAndSendLeadEmail = asyncHandler(async (req, res) => {
     if (!email?.subject || !email?.text) return res.status(400).json({ error: "No email draft to approve" });
     if (email.sent_at) return res.status(409).json({ error: "This draft was already sent. Regenerate to write the next email." });
 
-    const recheck = await rescoreEditedEmail(lead, { subject: email.subject, text: email.text }, { skipModelScoring: true });
+    const recheck = await rescoreEditedEmail(lead, { subject: email.subject, text: email.text }, {
+        skipModelScoring: true,
+        preserveSellbirdFormat: email.generator === "sellbird_claude",
+    });
     if (recheck.blocked) {
         return res.status(409).json({ error: recheck.block_message, data: { blocked: true, reason: recheck.block_reason } });
     }

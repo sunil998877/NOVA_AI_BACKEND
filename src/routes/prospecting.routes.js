@@ -20,6 +20,7 @@ import {
     listSignals,
     pauseCampaign,
     resumeCampaign,
+    runAutoProspecting,
     saveOnboarding,
     startCampaign,
     updateProvider,
@@ -38,6 +39,7 @@ const prospectingImportLimiter = rateLimit({
 router.post("/internal/import", prospectingImportLimiter, authenticateLeadApi, internalImportLead);
 
 router.get("/overview", authenticate, requireAseRole, getProspectingOverview);
+router.post("/auto-run", authenticate, requireAseRole, runAutoProspecting);
 router.get("/onboarding", authenticate, requireAseRole, getOnboarding);
 router.put("/onboarding", authenticate, requireAseRole, saveOnboarding);
 router.post("/onboarding/analyze-website", authenticate, requireAseRole, analyzeWebsite);

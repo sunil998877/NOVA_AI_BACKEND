@@ -11,7 +11,7 @@ const CITY_TIMEZONES = [
     [/singapore/i, "Asia/Singapore"],
     [/tokyo|osaka|japan/i, "Asia/Tokyo"],
     [/sydney|melbourne|brisbane|australia|\b(nsw|vic|qld)\b/i, "Australia/Sydney"],
-    [/pune|mumbai|delhi|bengaluru|bangalore|hyderabad|chennai|kolkata|india|maharashtra|karnataka|ist/i, "Asia/Kolkata"],
+    [/pune|mumbai|delhi|bengaluru|bangalore|hyderabad|chennai|kolkata|patna|mohali|chandigarh|noida|gurgaon|gurugram|jaipur|ahmedabad|surat|lucknow|indore|bhopal|kochi|coimbatore|nagpur|vadodara|india|maharashtra|karnataka|bihar|punjab|haryana|gujarat|rajasthan|telangana|kerala|tamil nadu|uttar pradesh|\bist\b/i, "Asia/Kolkata"],
 ];
 
 export function inferLeadTimezone(lead) {

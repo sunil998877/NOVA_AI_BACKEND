@@ -3,6 +3,7 @@ import { aseScheduler } from "./scheduler.service.js";
 import { enqueuePendingApproval } from "./approvalQueue.service.js";
 import { executionFlagsForMode, getOperatingMode } from "./operatingMode.service.js";
 import { OPERATING_MODES } from "./operatingMode.constants.js";
+import { validateCallablePhone } from "../leads/phoneNumber.service.js";
 
 function httpError(message, status) {
     return Object.assign(new Error(message), { status });
@@ -17,11 +18,9 @@ export async function startAutonomousCall(orgId, leadId, deps = {}) {
     let lead = await LeadModel.findById(leadId, orgId);
     if (!lead) throw httpError("Lead not found", 404);
     if (lead.do_not_contact) throw httpError("Lead is suppressed (DNC)", 400);
-    if (!lead.phone) throw httpError("Lead has no phone number", 400);
-
-    const digits = String(lead.phone || "").replace(/[^\d]/g, "");
-    if (digits.length < 10 || digits.length > 15) {
-        throw httpError("Lead phone number is unverified or invalid", 400);
+    const phoneCheck = validateCallablePhone(lead);
+    if (!phoneCheck.valid) {
+        throw httpError(phoneCheck.reason || "Lead phone number is unverified or invalid", 400);
     }
 
     lead = await LeadModel.updateById(

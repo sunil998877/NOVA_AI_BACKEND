@@ -182,7 +182,7 @@ export const unifiedDeliveryService = {
             from: effectiveFrom,
             to,
             subject,
-            html,
+            html: html || undefined,
             text: plainText,
             replyTo: effectiveReplyTo,
             headers: {

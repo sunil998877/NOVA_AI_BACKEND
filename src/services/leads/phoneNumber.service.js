@@ -237,6 +237,44 @@ export function isAcceptablePhone(parsed) {
     return Boolean(parsed && ACCEPTABLE.has(parsed.status) && parsed.e164);
 }
 
+const FAKE_DIGIT_RUNS = new Set(["1234567890", "0123456789", "9876543210"]);
+
+export function validateCallablePhone(lead) {
+    if (!lead || (!lead.phone && !lead.phone_e164)) {
+        return { valid: false, phone: null, status: PHONE_STATUSES.EMPTY, reason: "Lead has no phone number" };
+    }
+    const storedStatus = String(lead.phone_validation || "").toUpperCase().trim();
+    if (storedStatus && !ACCEPTABLE.has(storedStatus)) {
+        return { valid: false, phone: null, status: storedStatus, reason: `Lead phone number is unverified or invalid (${storedStatus})` };
+    }
+    let meta = lead.metadata;
+    if (typeof meta === "string") {
+        try { meta = JSON.parse(meta); } catch { meta = {}; }
+    }
+    const prospectedPhoneStatus = String(meta?.phone_status || "").toLowerCase().trim();
+    if (prospectedPhoneStatus === "invalid" || prospectedPhoneStatus === "missing") {
+        return { valid: false, phone: null, status: PHONE_STATUSES.INVALID, reason: `Lead phone number is ${prospectedPhoneStatus}` };
+    }
+    const raw = String(lead.phone_e164 || lead.phone || "").trim();
+    const parsed = parsePhoneInput(raw, {
+        country: lead.phone_country || undefined,
+        confirmConflict: true,
+    });
+    const natDigits = String(parsed.nationalNumber || parsed.e164 || raw).replace(/\D/g, "");
+    if (/^(\d)\1{6,}$/.test(natDigits) || FAKE_DIGIT_RUNS.has(natDigits)) {
+        return { valid: false, phone: null, status: PHONE_STATUSES.INVALID, reason: "Lead phone number is invalid" };
+    }
+    if (!isAcceptablePhone(parsed)) {
+        return {
+            valid: false,
+            phone: null,
+            status: parsed.status || PHONE_STATUSES.INVALID,
+            reason: parsed.issues?.[0] || "Lead phone number is unverified or invalid",
+        };
+    }
+    return { valid: true, phone: parsed.e164, status: parsed.status, reason: null };
+}
+
 export function assertPhoneOrEmpty(raw, options = {}) {
     const parsed = parsePhoneInput(raw, options);
     if (parsed.status === PHONE_STATUSES.EMPTY) return parsed;

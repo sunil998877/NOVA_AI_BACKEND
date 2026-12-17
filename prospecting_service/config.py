@@ -10,7 +10,7 @@ class ServiceSettings:
     nova_backend_url: str = os.getenv("NOVA_BACKEND_URL", "http://127.0.0.1:3001")
     default_ai_provider: str = os.getenv("PROSPECTING_AI_PROVIDER", "openai")
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
-    openai_model: str = os.getenv("PROSPECTING_OPENAI_MODEL", os.getenv("OPENAI_MODEL", "gpt-4o-mini"))
+    openai_model: str = os.getenv("PROSPECTING_OPENAI_MODEL", "gpt-4o-mini")
     openai_base_url: str = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
     claude_model: str = os.getenv("PROSPECTING_CLAUDE_MODEL", "")
     ai_timeout_seconds: float = float(os.getenv("PROSPECTING_AI_TIMEOUT", "60"))
@@ -26,7 +26,7 @@ def load_settings() -> ServiceSettings:
         nova_backend_url=os.getenv("NOVA_BACKEND_URL", "http://127.0.0.1:3001"),
         default_ai_provider=os.getenv("PROSPECTING_AI_PROVIDER", "openai"),
         openai_api_key=os.getenv("OPENAI_API_KEY", ""),
-        openai_model=os.getenv("PROSPECTING_OPENAI_MODEL", os.getenv("OPENAI_MODEL", "gpt-4o-mini")),
+        openai_model=os.getenv("PROSPECTING_OPENAI_MODEL", "gpt-4o-mini"),
         openai_base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         claude_model=os.getenv("PROSPECTING_CLAUDE_MODEL", ""),
         ai_timeout_seconds=float(os.getenv("PROSPECTING_AI_TIMEOUT", "60")),

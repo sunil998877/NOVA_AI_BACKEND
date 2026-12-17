@@ -4,6 +4,7 @@ import { minTouchGapHours } from "./featureSchema.js";
 import { isConsentGranted } from "../consent.service.js";
 import { MAX_CALLS, MAX_EMAILS, TERMINAL_STATES as TERMINAL_LIST } from "../lifecycle.constants.js";
 import { isOutreachStopped } from "../lifecycle.service.js";
+import { validateCallablePhone } from "../../leads/phoneNumber.service.js";
 
 const TERMINAL_STATES = new Set(TERMINAL_LIST);
 
@@ -70,12 +71,15 @@ export const decisionPolicyService = {
             candidateActions.push("EMAIL");
         }
 
+        const phoneCheck = validateCallablePhone(lead);
         if (features.voiceAttempts >= MAX_CALLS) {
             blockedReasons.push("VOICE_FATIGUE_LIMIT_REACHED");
         } else if (touchCooldown && features.voiceAttempts > 0 && features.linkClicks === 0) {
             blockedReasons.push("TOUCH_GAP_COOLDOWN_ACTIVE");
-        } else if (!lead.phone) {
+        } else if (!lead.phone && !lead.phone_e164) {
             blockedReasons.push("MISSING_PHONE_NUMBER");
+        } else if (!phoneCheck.valid) {
+            blockedReasons.push("INVALID_PHONE_NUMBER");
         } else if (lead.voice_consent?.status === "DENIED") {
             blockedReasons.push("VOICE_CONSENT_DENIED", "VOICE_CONSENT_NOT_GRANTED");
         } else if (lead.voice_consent?.status !== "GRANTED") {

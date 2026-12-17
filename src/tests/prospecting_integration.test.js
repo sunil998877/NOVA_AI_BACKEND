@@ -13,6 +13,8 @@ import {
     CompanySignal,
 } from "../models/prospecting.model.js";
 import {
+    autoStartOnboardingProspecting,
+    completeOnboardingState,
     createProspectingCampaign,
     importQualificationToNova,
     saveOnboardingStep,
@@ -218,5 +220,39 @@ describe("Prospecting integration and compliance guards", () => {
             () => saveOnboardingStep(1, 1, 5, {}),
             (err) => err.statusCode === 400
         );
+    });
+
+    it("auto-starts live auto-import discovery from onboarding profile", async (t) => {
+        let createdCampaignPayload = null;
+        const mockProfile = {
+            id: 1,
+            organization_id: 5,
+            onboarding_completed: true,
+            icp_config: { target_industries: ["SaaS"], target_countries: ["USA"], target_titles: ["Founder"] },
+            signals_contact_config: { discovery_sources: ["osm"], min_qualification_score: 65, target_companies: 10 },
+            outreach_config: { channels: { email: { enabled: true } } },
+        };
+        t.mock.method(ProspectingProfile, "findByOrg", async () => mockProfile);
+        t.mock.method(ProspectingProfile, "upsert", async () => mockProfile);
+        t.mock.method(ProspectingCampaign, "findActiveByName", async () => null);
+        t.mock.method(ProspectingCampaign, "create", async (_orgId, _uid, data) => {
+            createdCampaignPayload = data;
+            return { id: 88, ...data };
+        });
+        t.mock.method(ProspectingCampaign, "findById", async () => ({ id: 88, status: "RUNNING" }));
+
+        const run = await autoStartOnboardingProspecting(5, 2, mockProfile);
+        assert.equal(run.campaignId, 88);
+        assert.equal(createdCampaignPayload.dry_run, false);
+        assert.equal(createdCampaignPayload.auto_import, true);
+        assert.equal(createdCampaignPayload.min_qualification_score, 65);
+
+        const completed = await completeOnboardingState(5, 2, {
+            company_info: { company_name: "Nova", product_name: "AI" },
+            icp_config: mockProfile.icp_config,
+            auto_start_prospecting: false,
+        });
+        assert.equal(completed.onboardingCompleted, true);
+        assert.equal(completed.prospectingRun, null);
     });
 });

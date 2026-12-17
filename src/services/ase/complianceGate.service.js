@@ -8,6 +8,7 @@ import { consentBlockReason } from "./consent.service.js";
 import { haltOutreachForLead } from "./outreachHalt.service.js";
 import { MAX_CALLS, MAX_EMAILS, TERMINAL_STATES as TERMINAL_LIST } from "./lifecycle.constants.js";
 import { isOutreachStopped } from "./lifecycle.service.js";
+import { validateCallablePhone } from "../leads/phoneNumber.service.js";
 
 const TERMINAL_STATES = new Set(TERMINAL_LIST);
 
@@ -88,12 +89,9 @@ export async function validateDispatchEligibility(lead, action, options = {}) {
     }
 
     if (action === "CALL") {
-        if (!lead.phone) {
-            return { eligible: false, reason: "Lead has no phone number" };
-        }
-        const cleanedDigits = String(lead.phone).replace(/[^\d]/g, "");
-        if (cleanedDigits.length < 10 || cleanedDigits.length > 15) {
-            return { eligible: false, reason: "Lead phone number is unverified or invalid" };
+        const phoneCheck = validateCallablePhone(lead);
+        if (!phoneCheck.valid) {
+            return { eligible: false, reason: phoneCheck.reason || "Lead phone number is unverified or invalid" };
         }
         const consentReason = consentBlockReason(lead, "CALL");
         if (consentReason) {

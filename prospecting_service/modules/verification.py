@@ -24,16 +24,22 @@ async def verify_via_reoon(email: str, api_key: str) -> Optional[str]:
         if resp.status_code != 200:
             return None
         data = resp.json()
-        status = str(data.get("status") or "").lower()
+        if not isinstance(data, dict) or data.get("error"):
+            return None
+        status = str(data.get("status") or "").lower().strip()
+        if not status or status in ("error", "credit_exhausted", "daily_limit_exceeded"):
+            return None
         if data.get("is_catch_all") or status == "catch_all":
             return "catch_all"
-        if status == "safe":
+        if status in ("safe", "valid"):
             return "verified"
-        if status == "role_account":
+        if status in ("role_account", "inbox_full"):
             return "deliverable" if data.get("is_deliverable") else "risky"
         if status in ("invalid", "disabled", "disposable", "spamtrap"):
             return "invalid"
-        return "unknown"
+        if status == "unknown":
+            return "unknown"
+        return None
     except Exception:
         return None
 
@@ -50,8 +56,12 @@ async def verify_via_zerobounce(email: str, api_key: str) -> Optional[str]:
         if resp.status_code != 200:
             return None
         data = resp.json()
-        status = str(data.get("status") or "").lower()
-        sub = str(data.get("sub_status") or "").lower()
+        if not isinstance(data, dict) or data.get("error"):
+            return None
+        status = str(data.get("status") or "").lower().strip()
+        if not status:
+            return None
+        sub = str(data.get("sub_status") or "").lower().strip()
         if sub == "catch-all" or status == "catch-all":
             return "catch_all"
         if status == "valid":
@@ -77,10 +87,15 @@ async def verify_via_hunter(email: str, api_key: str) -> Optional[str]:
             )
         if resp.status_code != 200:
             return None
-        data = (resp.json() or {}).get("data") or {}
+        payload = resp.json() or {}
+        if not isinstance(payload, dict) or payload.get("errors"):
+            return None
+        data = payload.get("data") or {}
         if data.get("accept_all"):
             return "catch_all"
-        status = str(data.get("status") or data.get("result") or "").lower()
+        status = str(data.get("status") or data.get("result") or "").lower().strip()
+        if not status:
+            return None
         if status in ("valid", "deliverable"):
             return "verified"
         if status in ("invalid", "undeliverable"):

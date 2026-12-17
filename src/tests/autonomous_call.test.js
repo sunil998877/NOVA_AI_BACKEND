@@ -9,13 +9,15 @@ test("autonomous start uses the scheduler, not click-to-call", async () => {
         Lead: {
             findById: async () => ({
                 id: 218,
-                phone: "9153011403",
+                phone: "+919153011403",
+                phone_country: "IN",
                 do_not_contact: 0,
                 organization_id: 1,
             }),
             updateById: async (_id, fields) => ({
                 id: 218,
-                phone: "9153011403",
+                phone: "+919153011403",
+                phone_country: "IN",
                 organization_id: 1,
                 ...fields,
             }),
@@ -31,6 +33,37 @@ test("autonomous start uses the scheduler, not click-to-call", async () => {
     assert.equal(result.action, "CALL");
     assert.equal(processed.lead.id, 218);
     assert.ok(processed.flags);
+});
+
+test("autonomous start rejects countryless or invalid phone numbers", async () => {
+    await assert.rejects(
+        () =>
+            startAutonomousCall(1, 219, {
+                Lead: {
+                    findById: async () => ({
+                        id: 219,
+                        phone: "9153011403",
+                        do_not_contact: 0,
+                        organization_id: 1,
+                    }),
+                },
+            }),
+        (err) => err?.status === 400
+    );
+    await assert.rejects(
+        () =>
+            startAutonomousCall(1, 220, {
+                Lead: {
+                    findById: async () => ({
+                        id: 220,
+                        phone: "+911234567890",
+                        do_not_contact: 0,
+                        organization_id: 1,
+                    }),
+                },
+            }),
+        (err) => err?.status === 400
+    );
 });
 
 test("autonomous answer XML is Speak-only so the AI voice can talk", () => {
