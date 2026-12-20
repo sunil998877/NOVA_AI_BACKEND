@@ -46,7 +46,10 @@ def normalize_domain(url_or_domain: str) -> str:
         return ""
     if "://" not in raw:
         raw = "http://" + raw
-    host = (urlparse(raw).hostname or "").strip(".")
+    try:
+        host = (urlparse(raw).hostname or "").strip(".")
+    except ValueError:
+        return ""
     if host.startswith("www."):
         host = host[4:]
     if not host or "." not in host or host in PLACEHOLDER_DOMAINS:
@@ -60,10 +63,13 @@ def normalize_website_url(url_or_domain: str) -> str:
         return ""
     if "://" not in raw:
         raw = "https://" + raw
-    parsed = urlparse(raw)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+    try:
+        parsed = urlparse(raw)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return ""
+        return f"{parsed.scheme}://{parsed.netloc}{parsed.path or ''}"
+    except ValueError:
         return ""
-    return f"{parsed.scheme}://{parsed.netloc}{parsed.path or ''}"
 
 
 DNS64_WELL_KNOWN_NET = ipaddress.ip_network("64:ff9b::/96")
@@ -164,12 +170,15 @@ async def safe_fetch_text(
 def same_site_url(base_url: str, href: str) -> str:
     if not href:
         return ""
-    joined = urljoin(base_url, href)
-    base_host = normalize_domain(base_url)
-    target_host = normalize_domain(joined)
-    if not base_host or base_host != target_host:
+    try:
+        joined = urljoin(base_url, href)
+        base_host = normalize_domain(base_url)
+        target_host = normalize_domain(joined)
+        if not base_host or base_host != target_host:
+            return ""
+        parsed = urlparse(joined)
+        if parsed.scheme not in ("http", "https"):
+            return ""
+        return f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}"
+    except ValueError:
         return ""
-    parsed = urlparse(joined)
-    if parsed.scheme not in ("http", "https"):
-        return ""
-    return f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}"

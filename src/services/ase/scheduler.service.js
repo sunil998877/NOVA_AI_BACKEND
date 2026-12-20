@@ -298,7 +298,7 @@ class AseScheduler {
             const meta = workingLead.metadata && typeof workingLead.metadata === "object" ? workingLead.metadata : {};
             const unsent = meta.outreach_email && !meta.outreach_email.sent_at ? meta.outreach_email : null;
             if (!unsent?.subject || !(unsent.text || unsent.html)) {
-                await storeOutreachDraft(workingLead).catch((err) => {
+                await storeOutreachDraft(workingLead, null, { allowFollowUpDraft: true }).catch((err) => {
                     console.warn(`[ASE Scheduler] Could not draft email for lead ${workingLead.id}:`, err.message);
                 });
                 workingLead = await Lead.findById(workingLead.id, orgId) || workingLead;

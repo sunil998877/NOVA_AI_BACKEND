@@ -66,7 +66,8 @@ function assertProfessional(result) {
     assert.equal(result.blocked, false);
     assert.ok(result.subject.length > 3 && result.subject.length <= 120, `subject: ${result.subject}`);
     assert.match(result.text, /^Hi [A-Z][a-z]+,|^Hi there,/);
-    assert.match(result.text, /Best regards,\n/);
+    assert.doesNotMatch(result.text, /Best regards/i);
+    assert.match(result.text, /\n\nNOVA AI(?: Team)?$/);
     assert.equal(result.hard_gate.passed, true, `hard gate: ${result.hard_gate.failures.join(",")}`);
     assert.equal((bodyOf(result.text).match(/\?/g) || []).length, 1, "exactly one CTA question");
     assert.doesNotMatch(result.text, /as discussed|following our conversation|\[name\]|guarantee/i);

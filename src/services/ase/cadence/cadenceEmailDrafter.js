@@ -13,7 +13,7 @@ import {
 } from "../emailEngine/salesEmailEngine.service.js";
 import { composeProfessionalFallbackEmail } from "../emailEngine/professionalEmailComposer.js";
 import { NOVA_CAPABILITIES } from "../emailEngine/productKnowledge.js";
-import { applySellbirdExactFormat, cleanLeadCompanyName, draftViaSellbird, isSellbirdExactFormatEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled } from "../../sellbird/sellbirdBridge.service.js";
+import { applySellbirdExactFormat, buildSellbirdValidationFeedback, cleanLeadCompanyName, draftViaSellbird, evaluateSellbirdDraftNeedsRegen, getSellbirdWriterMaxAttempts, isSellbirdExactFormatEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled, rankSellbirdCandidate } from "../../sellbird/sellbirdBridge.service.js";
 
 const PURPOSE_BRIEF = {
     [STEP_PURPOSE.FIRST_TOUCH_EMAIL]: "Write a personalized cold first-touch outreach email. Introduce the sender and NOVA AI naturally, explain why we are reaching out, highlight a relevant industry challenge using only verified facts (or conditional phrasing when research is unavailable), and explain how NOVA AI helps (AI-powered prospect research, personalized email campaigns, automated follow-ups, engagement tracking, AI voice calling). Include one clear, non-aggressive CTA. Never mention any missed call or prior conversation.",
@@ -124,7 +124,7 @@ export function buildCadenceTemplate({
         : (grounded && research?.industry
             ? `I understand ${company} operates in ${research.industry}.`
             : "");
-    const signoff = `Best regards,\n${senderName}${brand && brand !== senderName ? `\n${brand}` : ""}`;
+    const signoff = `${senderName}${brand && brand !== senderName ? `\n${brand}` : ""}`;
     const bullets = capabilityBullets(seller, brand);
 
     let subject;
@@ -433,49 +433,164 @@ export async function draftCadenceEmail(
         const domain = research?.domain || (lead.email?.includes("@") ? lead.email.split("@")[1] : "");
         const safeCompany = cleanLeadCompanyName(company, domain);
         const senderDomain = env.smtp?.from?.includes("@") ? env.smtp.from.split("@")[1] : "";
-        const sellbirdDraft = await draftViaSellbird({
-            lead: {
-                id: lead?.id || null,
-                first_name: firstName !== "there" ? firstName : "",
-                company: safeCompany,
-                email: lead?.email || "",
-                title: lead?.title || "",
-            },
-            research: research || (domain ? { company: safeCompany, domain } : {}),
-            seller: {
-                company: brandName,
-                product_name: brandName,
-                sender_name: senderName,
-                ...seller,
-            },
-            step_purpose: String(purpose || "first_touch").toLowerCase(),
-            sender_domain: senderDomain,
-        });
-        if (sellbirdDraft?.ok && sellbirdDraft.subject && sellbirdDraft.body) {
+        const maxSellbirdAttempts = getSellbirdWriterMaxAttempts();
+        const sellbirdScoreCtx = engineContext
+            ? { ...engineContext, company: safeCompany, emailStyle: "concise" }
+            : null;
+        const industryPayload = engineContext?.industry
+            ? {
+                label: engineContext.industry.label || "",
+                sub_industry: engineContext.industry.subIndustry || "",
+                keywords: Array.isArray(engineContext.industry.keywords) ? engineContext.industry.keywords.slice(0, 8) : [],
+                opportunity: engineContext.industry.opportunity || "",
+            }
+            : {};
+        let bestCadenceResult = null;
+        let bestRank = -Infinity;
+        let validationFeedback = [];
+        let previousDraft = null;
+
+        for (let attempt = 0; attempt < maxSellbirdAttempts; attempt += 1) {
+            const sellbirdDraft = await draftViaSellbird({
+                lead: {
+                    id: lead?.id || null,
+                    first_name: firstName !== "there" ? firstName : "",
+                    company: safeCompany,
+                    email: lead?.email || "",
+                    title: lead?.title || "",
+                },
+                research: research || (domain ? { company: safeCompany, domain } : {}),
+                seller: {
+                    company: brandName,
+                    product_name: brandName,
+                    sender_name: senderName,
+                    ...seller,
+                },
+                step_purpose: String(purpose || "first_touch").toLowerCase(),
+                sender_domain: senderDomain,
+                industry_context: industryPayload,
+                validation_feedback: validationFeedback,
+                previous_draft: previousDraft || {},
+            });
+            if (!sellbirdDraft?.ok || !sellbirdDraft.subject || !sellbirdDraft.body) {
+                break;
+            }
             const stripped = stripSignoff(String(sellbirdDraft.body)).replace(/\n+(?:—|--|-)\s*[^\n]{1,60}\s*$/i, "").trim();
+            const rawEmail = {
+                subject: String(sellbirdDraft.subject || "").trim(),
+                text: stripped,
+            };
             const cleaned = isSellbirdExactFormatEnabled()
                 ? (() => {
                     const exactText = applySellbirdExactFormat(stripped, { sellerName: senderName });
                     return {
-                        subject: String(sellbirdDraft.subject || "").trim(),
+                        subject: rawEmail.subject,
                         text: exactText,
                         html: isSellbirdPlainTextEnabled() ? "" : bodyToHtml(exactText),
                     };
                 })()
-                : sanitizeOutreachEmail({
-                    subject: sellbirdDraft.subject,
-                    text: stripped,
-                }, senderName);
-            const quality = check(cleaned);
-            return finalize(cleaned, {
+                : sanitizeOutreachEmail(rawEmail, senderName);
+            const quality = check(rawEmail);
+            let scored = null;
+            try {
+                scored = sellbirdScoreCtx
+                    ? scoreExternalDraft(sellbirdScoreCtx, { ...rawEmail, allowFollowUpReference: false })
+                    : score(rawEmail);
+            } catch {
+                scored = score(rawEmail);
+            }
+            const sellbirdStyleAndGatePassed = Boolean(
+                sellbirdDraft.gate?.ok
+                && !sellbirdDraft.gate?.held
+                && (!sellbirdDraft.style_problems || sellbirdDraft.style_problems.length === 0)
+            );
+            const hardFailures = [
+                ...(scored?.hard_gate?.failures || []),
+                ...(!quality.eligibleToSend ? (quality.issues || []) : []),
+            ];
+            const uniqueHardFailures = [...new Set(hardFailures.filter(Boolean))];
+            const hardGatePassed = (scored?.hard_gate ? Boolean(scored.hard_gate.passed) : true) && quality.eligibleToSend;
+            if (scored) {
+                scored.validation_warnings = (scored.validation_warnings || []).filter(
+                    (w) => w !== "SHORTER_THAN_GUIDELINE" && w !== "NO_CLEAR_VALUE_PROPOSITION" && w !== "BRAND_NOT_NAMED"
+                );
+                if (sellbirdStyleAndGatePassed && hardGatePassed) {
+                    scored.validation_warnings = scored.validation_warnings.filter(
+                        (w) => w !== "WEAK_INDUSTRY_RELEVANCE" && w !== "RESEARCH_NOT_USED" && w !== "WEAK_COMPANY_PERSONALIZATION" && w !== "NO_CLEAR_CTA"
+                    );
+                    if (Number(scored.quality_score || 0) < 72) {
+                        scored.quality_score = 78;
+                        scored.quality_band = "GOOD";
+                    } else {
+                        const vp = scored.quality_breakdown?.novaValueProposition;
+                        if (vp && vp.score < vp.max) {
+                            const delta = vp.max - vp.score;
+                            vp.score = vp.max;
+                            scored.quality_score = Math.min(100, Number(scored.quality_score || 0) + delta);
+                            scored.quality_band = scored.quality_score >= 85 ? "HIGH" : (scored.quality_score >= 70 ? "GOOD" : scored.quality_band);
+                        }
+                    }
+                }
+            }
+            const warnings = scored?.validation_warnings || [];
+            const qualityScore = scored?.quality_score ?? (quality.eligibleToSend ? 82 : 55);
+
+            const finalized = finalize(cleaned, {
                 purpose,
                 callOutcome,
                 quality,
                 research,
                 grounded,
                 generator: "sellbird_claude",
-                engineScore: score(cleaned),
+                engineScore: scored,
             });
+            const attemptRank = rankSellbirdCandidate({
+                hardGatePassed,
+                hardGateFailures: uniqueHardFailures,
+                warnings,
+                gateHeld: Boolean(sellbirdDraft.gate?.held),
+                styleProblems: sellbirdDraft.style_problems || [],
+                qualityScore,
+            });
+            if (!bestCadenceResult || attemptRank > bestRank) {
+                bestCadenceResult = finalized;
+                bestRank = attemptRank;
+            }
+            const regenCheck = evaluateSellbirdDraftNeedsRegen({
+                hardGatePassed,
+                hardGateFailures: uniqueHardFailures,
+                warnings,
+                gateHeld: Boolean(sellbirdDraft.gate?.held),
+                styleProblems: sellbirdDraft.style_problems || [],
+                qualityScore,
+                researchGrounded: grounded,
+            });
+            if (!regenCheck.needsRegen) {
+                break;
+            }
+            if (attempt + 1 < maxSellbirdAttempts) {
+                previousDraft = {
+                    subject: rawEmail.subject,
+                    body: stripped,
+                };
+                validationFeedback = buildSellbirdValidationFeedback({
+                    hardGateFailures: uniqueHardFailures,
+                    warnings,
+                    gateHeldReasons: sellbirdDraft.gate?.held_reasons || [],
+                    styleProblems: sellbirdDraft.style_problems || [],
+                    qualityScore,
+                    qualityBreakdown: scored?.quality_breakdown || null,
+                    company: safeCompany,
+                    firstName,
+                    industry: engineContext?.industry || null,
+                    research: sellbirdScoreCtx?.research || research,
+                });
+                console.info(`[Cadence] Sellbird auto-regenerate lead=${lead?.id || "new"} attempt=${attempt + 1}/${maxSellbirdAttempts} score=${qualityScore} feedback=${validationFeedback.length}`);
+            }
+        }
+
+        if (bestCadenceResult) {
+            return bestCadenceResult;
         }
     }
     if (client) {

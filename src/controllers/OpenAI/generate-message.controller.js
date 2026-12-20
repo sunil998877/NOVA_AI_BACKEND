@@ -25,7 +25,7 @@ export const generateMessage = asyncHandler(async (req, res) => {
     const cleanOrg = rawOrg.toLowerCase() === "independent" ? "" : rawOrg;
 
     const formatInstructions =
-        'If you generate an email draft, start with the greeting "Hello {{recipientName}}," and conclude with the closing signature "Best regards,<br>{{senderName}}". NEVER place recipientName, full_name, or any recipient variable after "Best regards".';
+        'If you generate an email draft, start with the greeting "Hello {{recipientName}}," and conclude with the closing signature "{{senderName}}" (never include "Best regards"). NEVER place recipientName, full_name, or any recipient variable in the closing signature.';
 
     const systemMessage = {
         role: "system",

@@ -34,6 +34,9 @@ class DraftEmailRequest(BaseModel):
     booking_url: str = ""
     allowed_domains: List[str] = Field(default_factory=list)
     allowed_phones: List[str] = Field(default_factory=list)
+    validation_feedback: List[str] = Field(default_factory=list)
+    previous_draft: Dict[str, Any] = Field(default_factory=dict)
+    industry_context: Dict[str, Any] = Field(default_factory=dict)
 
 
 class SequenceDraftRequest(BaseModel):

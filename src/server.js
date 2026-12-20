@@ -17,6 +17,7 @@ import { ensureProspectingService, stopProspectingService } from "./services/pro
 import { ensureSellbirdService, stopSellbirdService } from "./services/sellbird/sellbirdServiceProcess.js";
 import { emailReplyListener } from "./services/ase/emailReplyListener.service.js";
 import { followUpScheduler } from "./services/followup/followUpScheduler.service.js";
+import { autoProspectingScheduler } from "./services/prospecting/autoProspectingScheduler.js";
 import { getRedis, isRedisConfigured, shouldRunQueueWorkers } from "./config/redis.js";
 import { startQueueWorkers, stopQueueWorkers } from "./workers/queue.worker.js";
 import { closeQueues } from "./services/queue/queue.registry.js";
@@ -55,6 +56,7 @@ const startServer = () => {
         stopSellbirdService();
         emailReplyListener.stop();
         followUpScheduler.stop();
+        autoProspectingScheduler.stop();
         await jobQueue.close().catch(() => { });
         await stopQueueWorkers().catch(() => { });
         await closeQueues().catch(() => { });
@@ -81,6 +83,7 @@ const startServer = () => {
             aseScheduler.start();
             emailReplyListener.start();
             followUpScheduler.start();
+            autoProspectingScheduler.start();
             if (shouldRunQueueWorkers()) {
                 startQueueWorkers();
             }

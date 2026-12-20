@@ -44,7 +44,13 @@ export function sanitizeOutreachBody(text, senderName = "NOVA AI") {
         })
         .replace(RE_BEST_REGARDS_TAIL, "");
 
-    out = `${stripSignoff(out)}\n\nBest regards,\n${senderName}`;
+    const cleanSender = String(senderName || "").trim();
+    let bodyOnly = stripSignoff(out);
+    if (cleanSender) {
+        const escaped = cleanSender.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        bodyOnly = bodyOnly.replace(new RegExp(`\\n+[ \\t]*${escaped}[ \\t]*$`, "i"), "").trim();
+    }
+    out = cleanSender ? `${bodyOnly}\n\n${cleanSender}` : bodyOnly;
     return out.replace(RE_MULTI_NL, "\n\n").trim();
 }
 

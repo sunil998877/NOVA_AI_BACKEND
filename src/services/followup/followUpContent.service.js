@@ -1,6 +1,7 @@
 import { getOpenAiClient } from "../../controllers/OpenAI/client.js";
 import { tryPlaybookEmail, followupTypeForStep } from "../ase/salesPlaybook.service.js";
 import { applySellbirdExactFormat, cleanLeadCompanyName, draftViaSellbird, handleReplyViaSellbird, isSellbirdEnabled, isSellbirdExactFormatEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled } from "../sellbird/sellbirdBridge.service.js";
+import { stripSignoff } from "../../utils/outreachEmail.js";
 
 function shouldBypassAi(options = {}) {
     if (options.forceDeterministic) return true;
@@ -51,7 +52,7 @@ export const followUpContentService = {
                     const exactMode = isSellbirdExactFormatEnabled();
                     const text = exactMode
                         ? applySellbirdExactFormat(sbDraft.body, { sellerName: senderName })
-                        : `${String(sbDraft.body).trim()}\n\nBest regards,\n${senderName}`;
+                        : `${stripSignoff(String(sbDraft.body).trim())}\n\n${senderName}`;
                     return {
                         subject: stepNumber === 1 && !sbDraft.subject.toLowerCase().startsWith("re:")
                             ? `Re: ${initialSubject}`
@@ -139,10 +140,14 @@ JSON output: { "subject": "Re: ${ctx.initialSubject}", "text": "...", "html": "<
 
         const parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
         if (parsed.text && parsed.subject) {
+            const stripped = stripSignoff(String(parsed.text).replace(/\s*Best regards[\s\S]*$/i, "")).trim();
+            const escaped = String(ctx.senderName || "NOVA AI").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const bodyNoDup = escaped ? stripped.replace(new RegExp(`\\n+[ \\t]*${escaped}[ \\t]*$`, "i"), "").trim() : stripped;
+            const cleanedText = `${bodyNoDup}\n\n${ctx.senderName}`;
             return {
                 subject: parsed.subject,
-                text: parsed.text,
-                html: parsed.html || `<p>${parsed.text.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`,
+                text: cleanedText,
+                html: `<p>${cleanedText.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`,
                 videoConcept: parsed.videoConcept || null,
             };
         }
@@ -152,22 +157,22 @@ JSON output: { "subject": "Re: ${ctx.initialSubject}", "text": "...", "html": "<
     generateDeterministicContent(stepNumber, ctx) {
         if (stepNumber === 1) {
             const subject = ctx.initialSubject.startsWith("Re:") ? ctx.initialSubject : `Re: ${ctx.initialSubject}`;
-            const text = `Hi ${ctx.firstName},\n\nWanted to make sure my previous note about ${ctx.company} reached you.\n\nQuick question: is streamlining how you reach ${ctx.targetAudience} a current priority for your team this quarter, or is bandwidth focused elsewhere?\n\nBest regards,\n${ctx.senderName}`;
-            const html = `<p>Hi ${ctx.firstName},</p><p>Wanted to make sure my previous note about <strong>${ctx.company}</strong> reached you.</p><p>Quick question: is streamlining how you reach ${ctx.targetAudience} a current priority for your team this quarter, or is bandwidth focused elsewhere?</p><p>Best regards,<br>${ctx.senderName}</p>`;
+            const text = `Hi ${ctx.firstName},\n\nWanted to make sure my previous note about ${ctx.company} reached you.\n\nQuick question: is streamlining how you reach ${ctx.targetAudience} a current priority for your team this quarter, or is bandwidth focused elsewhere?\n\n${ctx.senderName}`;
+            const html = `<p>Hi ${ctx.firstName},</p><p>Wanted to make sure my previous note about <strong>${ctx.company}</strong> reached you.</p><p>Quick question: is streamlining how you reach ${ctx.targetAudience} a current priority for your team this quarter, or is bandwidth focused elsewhere?</p><p>${ctx.senderName}</p>`;
             return { subject, text, html, videoConcept: null };
         }
 
         if (stepNumber === 2) {
             const subject = `${ctx.company}: practical benchmark for ${ctx.industry}`;
-            const text = `Hi ${ctx.firstName},\n\nI was reviewing how firms specializing in ${ctx.offering} scale outbound pipelines. Teams with similar offerings often see a 3x higher response rate when outreach is aligned directly with prospect website signals.\n\nI put together a 1-page summary of how ${ctx.company} could apply this approach without adding headcount. Would you like me to send it over?\n\nBest regards,\n${ctx.senderName}`;
-            const html = `<p>Hi ${ctx.firstName},</p><p>I was reviewing how firms specializing in ${ctx.offering} scale outbound pipelines. Teams with similar offerings often see a 3x higher response rate when outreach is aligned directly with prospect website signals.</p><p>I put together a 1-page summary of how <strong>${ctx.company}</strong> could apply this approach without adding headcount. Would you like me to send it over?</p><p>Best regards,<br>${ctx.senderName}</p>`;
+            const text = `Hi ${ctx.firstName},\n\nI was reviewing how firms specializing in ${ctx.offering} scale outbound pipelines. Teams with similar offerings often see a 3x higher response rate when outreach is aligned directly with prospect website signals.\n\nI put together a 1-page summary of how ${ctx.company} could apply this approach without adding headcount. Would you like me to send it over?\n\n${ctx.senderName}`;
+            const html = `<p>Hi ${ctx.firstName},</p><p>I was reviewing how firms specializing in ${ctx.offering} scale outbound pipelines. Teams with similar offerings often see a 3x higher response rate when outreach is aligned directly with prospect website signals.</p><p>I put together a 1-page summary of how <strong>${ctx.company}</strong> could apply this approach without adding headcount. Would you like me to send it over?</p><p>${ctx.senderName}</p>`;
             return { subject, text, html, videoConcept: null };
         }
 
         if (stepNumber === 3) {
             const subject = `Addressing bandwidth concerns at ${ctx.company}`;
-            const text = `Hi ${ctx.firstName},\n\nWhen we talk with leaders in ${ctx.industry}, the biggest hesitation is usually time: 'We do not have weeks to set up another sales tool.'\n\nThat is why NOVA runs autonomously in the background, integrating directly into existing workflows without rep maintenance. Happy to share a quick 2-minute overview or answer any specific questions you have.\n\nBest regards,\n${ctx.senderName}`;
-            const html = `<p>Hi ${ctx.firstName},</p><p>When we talk with leaders in ${ctx.industry}, the biggest hesitation is usually time: <em>'We do not have weeks to set up another sales tool.'</em></p><p>That is why NOVA runs autonomously in the background, integrating directly into existing workflows without rep maintenance. Happy to share a quick 2-minute overview or answer any specific questions you have.</p><p>Best regards,<br>${ctx.senderName}</p>`;
+            const text = `Hi ${ctx.firstName},\n\nWhen we talk with leaders in ${ctx.industry}, the biggest hesitation is usually time: 'We do not have weeks to set up another sales tool.'\n\nThat is why NOVA runs autonomously in the background, integrating directly into existing workflows without rep maintenance. Happy to share a quick 2-minute overview or answer any specific questions you have.\n\n${ctx.senderName}`;
+            const html = `<p>Hi ${ctx.firstName},</p><p>When we talk with leaders in ${ctx.industry}, the biggest hesitation is usually time: <em>'We do not have weeks to set up another sales tool.'</em></p><p>That is why NOVA runs autonomously in the background, integrating directly into existing workflows without rep maintenance. Happy to share a quick 2-minute overview or answer any specific questions you have.</p><p>${ctx.senderName}</p>`;
             return { subject, text, html, videoConcept: null };
         }
 
@@ -181,14 +186,14 @@ JSON output: { "subject": "Re: ${ctx.initialSubject}", "text": "...", "html": "<
                 cta: `No commitment needed; let me know if this observation aligns with your goals.`,
             };
 
-            const text = `Hi ${ctx.firstName},\n\nI recorded a brief concept breakdown for ${ctx.company}. Here is the outline:\n\n• Observation: ${videoConcept.observation}\n• Recommendation: ${videoConcept.recommendation}\n• Low-pressure takeaway: ${videoConcept.cta}\n\nWould you be interested in seeing the full walkthrough video?\n\nBest regards,\n${ctx.senderName}`;
-            const html = `<p>Hi ${ctx.firstName},</p><p>I recorded a brief concept breakdown for <strong>${ctx.company}</strong>. Here is the outline:</p><ul><li><strong>Observation:</strong> ${videoConcept.observation}</li><li><strong>Recommendation:</strong> ${videoConcept.recommendation}</li><li><strong>Next step:</strong> ${videoConcept.cta}</li></ul><p>Would you be interested in seeing the full walkthrough video?</p><p>Best regards,<br>${ctx.senderName}</p>`;
+            const text = `Hi ${ctx.firstName},\n\nI recorded a brief concept breakdown for ${ctx.company}. Here is the outline:\n\n• Observation: ${videoConcept.observation}\n• Recommendation: ${videoConcept.recommendation}\n• Low-pressure takeaway: ${videoConcept.cta}\n\nWould you be interested in seeing the full walkthrough video?\n\n${ctx.senderName}`;
+            const html = `<p>Hi ${ctx.firstName},</p><p>I recorded a brief concept breakdown for <strong>${ctx.company}</strong>. Here is the outline:</p><ul><li><strong>Observation:</strong> ${videoConcept.observation}</li><li><strong>Recommendation:</strong> ${videoConcept.recommendation}</li><li><strong>Next step:</strong> ${videoConcept.cta}</li></ul><p>Would you be interested in seeing the full walkthrough video?</p><p>${ctx.senderName}</p>`;
             return { subject, text, html, videoConcept };
         }
 
         const subject = ctx.initialSubject.startsWith("Re:") ? ctx.initialSubject : `Re: ${ctx.initialSubject}`;
-        const text = `Hi ${ctx.firstName},\n\nI know schedules get hectic. I will step back for now so I do not crowd your inbox.\n\nIf exploring growth and outreach automation for ${ctx.company} becomes relevant down the road, feel free to reconnect anytime.\n\nWishing you and the team continued success.\n\nBest regards,\n${ctx.senderName}`;
-        const html = `<p>Hi ${ctx.firstName},</p><p>I know schedules get hectic. I will step back for now so I do not crowd your inbox.</p><p>If exploring growth and outreach automation for <strong>${ctx.company}</strong> becomes relevant down the road, feel free to reconnect anytime.</p><p>Wishing you and the team continued success.</p><p>Best regards,<br>${ctx.senderName}</p>`;
+        const text = `Hi ${ctx.firstName},\n\nI know schedules get hectic. I will step back for now so I do not crowd your inbox.\n\nIf exploring growth and outreach automation for ${ctx.company} becomes relevant down the road, feel free to reconnect anytime.\n\nWishing you and the team continued success.\n\n${ctx.senderName}`;
+        const html = `<p>Hi ${ctx.firstName},</p><p>I know schedules get hectic. I will step back for now so I do not crowd your inbox.</p><p>If exploring growth and outreach automation for <strong>${ctx.company}</strong> becomes relevant down the road, feel free to reconnect anytime.</p><p>Wishing you and the team continued success.</p><p>${ctx.senderName}</p>`;
         return { subject, text, html, videoConcept: null };
     },
 
@@ -203,14 +208,21 @@ JSON output: { "subject": "Re: ${ctx.initialSubject}", "text": "...", "html": "<
         const senderName = initialContext.senderName || "NOVA AI";
         const replyText = String(replyPayload.replyText || replyPayload.body || "").trim();
 
-        const clean = (value) => String(value || "")
+        const cleanSubject = (value) => String(value || "")
             .replace(/\[Your Name\]/gi, "")
             .replace(/\[Name\]/gi, "")
             .replace(/Your Name/g, "")
             .replace(/NOVVA AI/gi, senderName)
-            .replace(/\s*Best regards[\s\S]*$/i, `\n\nBest regards,\n${senderName}`)
-            .replace(/\n{3,}/g, "\n\n")
             .trim();
+
+        const clean = (value) => {
+            const base = stripSignoff(
+                cleanSubject(value).replace(/\s*Best regards[\s\S]*$/i, "")
+            ).trim();
+            const escaped = String(senderName || "").trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+            const withoutDup = escaped ? base.replace(new RegExp(`\\n+[ \\t]*${escaped}[ \\t]*$`, "i"), "").trim() : base;
+            return (senderName ? `${withoutDup}\n\n${senderName}` : withoutDup).replace(/\n{3,}/g, "\n\n").trim();
+        };
 
         if (!shouldBypassAi(options)) {
             if (isSellbirdEnabled()) {
@@ -231,7 +243,7 @@ JSON output: { "subject": "Re: ${ctx.initialSubject}", "text": "...", "html": "<
                         stage: "engaged",
                     });
                     if (handled?.ok && handled.should_reply && handled.reply_body) {
-                        const text = clean(`${handled.reply_body.trim()}\n\nBest regards,\n${senderName}`);
+                        const text = clean(handled.reply_body.trim());
                         return {
                             subject: handled.reply_subject || subject,
                             text,
@@ -246,7 +258,7 @@ JSON output: { "subject": "Re: ${ctx.initialSubject}", "text": "...", "html": "<
                     const prompt = `Prospect ${firstName} at ${company} replied to our outreach.
 Their exact reply: "${replyText || "(no body)"}".
 Company context: ${research.summary || company}.
-Write one email that answers their reply directly. Under 90 words. No invented metrics. No placeholders. Close with Best regards, ${senderName}.
+Write one email that answers their reply directly. Under 90 words. No invented metrics. No placeholders. Do not write "Best regards"; close only with ${senderName}.
 JSON output: { "subject": "${subject}", "text": "...", "html": "<p>...</p>" }`;
 
                     const response = await client.chat.completions.create({
@@ -262,17 +274,17 @@ JSON output: { "subject": "${subject}", "text": "...", "html": "<p>...</p>" }`;
                     if (parsed.text) {
                         const text = clean(parsed.text);
                         return {
-                            subject: clean(parsed.subject || subject),
+                            subject: cleanSubject(parsed.subject || subject),
                             text,
-                            html: clean(parsed.html || `<p>${text.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`),
+                            html: `<p>${text.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`,
                         };
                     }
                 } catch (_) {}
             }
         }
 
-        const text = `Hi ${firstName},\n\nThank you for your reply${replyText ? ` — I read your note about ${company}` : ` regarding ${company}`}. I would be glad to continue this conversation and answer your questions.\n\nWould you have 10-15 minutes later this week?\n\nBest regards,\n${senderName}`;
-        const html = `<p>Hi ${firstName},</p><p>Thank you for your reply${replyText ? ` — I read your note about <strong>${company}</strong>` : ` regarding <strong>${company}</strong>`}. I would be glad to continue this conversation and answer your questions.</p><p>Would you have 10-15 minutes later this week?</p><p>Best regards,<br>${senderName}</p>`;
+        const text = `Hi ${firstName},\n\nThank you for your reply${replyText ? ` — I read your note about ${company}` : ` regarding ${company}`}. I would be glad to continue this conversation and answer your questions.\n\nWould you have 10-15 minutes later this week?\n\n${senderName}`;
+        const html = `<p>Hi ${firstName},</p><p>Thank you for your reply${replyText ? ` — I read your note about <strong>${company}</strong>` : ` regarding <strong>${company}</strong>`}. I would be glad to continue this conversation and answer your questions.</p><p>Would you have 10-15 minutes later this week?</p><p>${senderName}</p>`;
 
         return { subject, text, html };
     },

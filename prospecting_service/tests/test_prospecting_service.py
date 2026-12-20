@@ -21,7 +21,12 @@ from prospecting_service.modules.discovery import (
     is_junk_company,
 )
 from prospecting_service.modules.enrichment import enrich_contacts, infer_pattern_from_published
-from prospecting_service.modules.http_safety import normalize_domain, validate_public_url
+from prospecting_service.modules.http_safety import (
+    normalize_domain,
+    normalize_website_url,
+    same_site_url,
+    validate_public_url,
+)
 from prospecting_service.modules.nova_client import build_idempotency_key, transfer_lead_to_nova
 from prospecting_service.modules.pipeline import _select_published_fallback_contacts, run_prospecting_pipeline
 from prospecting_service.modules.profiler import detect_ats_boards, detect_technologies
@@ -141,6 +146,71 @@ def test_published_email_fallback_skips_noreply_and_consumer_domains():
     assert len(contacts) == 1
     assert contacts[0]["email"] == "hello@acmelearn.com"
     assert contacts[0]["source"] == "website_published"
+
+
+def test_malformed_ipv6_urls_do_not_raise():
+    assert same_site_url("https://acmelearn.com", "https://[not-ipv6]/contact") == ""
+    assert same_site_url("https://acmelearn.com", "//[broken-host/about") == ""
+    assert normalize_domain("https://[not-ipv6]/about") == ""
+    assert normalize_website_url("https://[not-ipv6]/about") == ""
+
+
+def test_anthropic_provider_and_runtime_alias(monkeypatch):
+    from prospecting_service.ai.anthropic_provider import AnthropicProvider
+
+    captured: Dict[str, Any] = {}
+
+    class DummyResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "model": "claude-haiku-4-5-20251001",
+                "content": [{"type": "text", "text": '{"relevance_adjustment": 8, "explanation": "Good fit"}'}],
+                "usage": {"input_tokens": 120, "output_tokens": 25},
+            }
+
+    class DummyAsyncClient:
+        def __init__(self, timeout=60.0):
+            captured["timeout"] = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return DummyResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", DummyAsyncClient)
+
+    async def _run():
+        settings = ServiceSettings(
+            default_ai_provider="claude_cli",
+            anthropic_api_key="sk-ant-test-key",
+            anthropic_model="claude-haiku-4-5-20251001",
+        )
+        runtime = AIRuntime(settings=settings)
+        selected = runtime.select_provider("claude_cli")
+        assert isinstance(selected, AnthropicProvider)
+        assert selected.is_configured() is True
+
+        parsed, resp = await runtime.complete_json("System prompt", "User prompt")
+        assert resp.ok is True
+        assert resp.provider == "anthropic"
+        assert resp.input_tokens == 120
+        assert resp.output_tokens == 25
+        assert parsed == {"relevance_adjustment": 8, "explanation": "Good fit"}
+        assert captured["url"] == "https://api.anthropic.com/v1/messages"
+        assert captured["headers"]["x-api-key"] == "sk-ant-test-key"
+        assert captured["headers"]["anthropic-version"] == "2023-06-01"
+        assert captured["json"]["system"] == "System prompt"
+
+    asyncio.run(_run())
 
 
 def test_profiler_tech_and_ats_detection():
@@ -400,3 +470,68 @@ def test_published_email_fallback_skips_noreply_and_consumer_domains():
     assert len(contacts) == 1
     assert contacts[0]["email"] == "hello@acmelearn.com"
     assert contacts[0]["source"] == "website_published"
+
+
+def test_malformed_ipv6_urls_do_not_raise():
+    assert same_site_url("https://acmelearn.com", "https://[not-ipv6]/contact") == ""
+    assert same_site_url("https://acmelearn.com", "//[broken-host/about") == ""
+    assert normalize_domain("https://[not-ipv6]/about") == ""
+    assert normalize_website_url("https://[not-ipv6]/about") == ""
+
+
+def test_anthropic_provider_and_runtime_alias(monkeypatch):
+    from prospecting_service.ai.anthropic_provider import AnthropicProvider
+
+    captured: Dict[str, Any] = {}
+
+    class DummyResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "model": "claude-haiku-4-5-20251001",
+                "content": [{"type": "text", "text": '{"relevance_adjustment": 8, "explanation": "Good fit"}'}],
+                "usage": {"input_tokens": 120, "output_tokens": 25},
+            }
+
+    class DummyAsyncClient:
+        def __init__(self, timeout=60.0):
+            captured["timeout"] = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return DummyResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", DummyAsyncClient)
+
+    async def _run():
+        settings = ServiceSettings(
+            default_ai_provider="claude_cli",
+            anthropic_api_key="sk-ant-test-key",
+            anthropic_model="claude-haiku-4-5-20251001",
+        )
+        runtime = AIRuntime(settings=settings)
+        selected = runtime.select_provider("claude_cli")
+        assert isinstance(selected, AnthropicProvider)
+        assert selected.is_configured() is True
+
+        parsed, resp = await runtime.complete_json("System prompt", "User prompt")
+        assert resp.ok is True
+        assert resp.provider == "anthropic"
+        assert resp.input_tokens == 120
+        assert resp.output_tokens == 25
+        assert parsed == {"relevance_adjustment": 8, "explanation": "Good fit"}
+        assert captured["url"] == "https://api.anthropic.com/v1/messages"
+        assert captured["headers"]["x-api-key"] == "sk-ant-test-key"
+        assert captured["headers"]["anthropic-version"] == "2023-06-01"
+        assert captured["json"]["system"] == "System prompt"
+
+    asyncio.run(_run())

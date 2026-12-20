@@ -44,7 +44,7 @@ Adapt tone, angle, feature selection, and value proposition dynamically to the c
 - NEVER invent company facts, clients, partnerships, revenue, or guaranteed ROI/conversions.
 - NEVER mention internal research tools or providers (e.g., never mention Tavily).
 - NEVER mention competitors unless verified and relevant.
-- Do NOT include greeting ("Hi ...") or signature ("Best regards, ...") inside "opening", "paragraphs", or "cta" — greeting and signature are handled separately.
+- Do NOT include greeting ("Hi ...") or any closing sign-off ("Best regards", "Regards", "Thanks", or sender name) inside "opening", "paragraphs", or "cta" — greeting and sender line are handled separately.
 
 # 5. OUTPUT FORMAT (VALID JSON ONLY, NO MARKDOWN FENCES)
 {

@@ -129,4 +129,30 @@ describe("meeting time and handoff status rules", () => {
         assert.equal(noCal.booked, false);
         assert.equal(noCal.skipped, "CALENDAR_NOT_CONFIGURED");
     });
+
+    test("createEvent requests Google Meet conferenceData and extracts meetLink", async () => {
+        const created = {
+            id: "nova1m9r0",
+            status: "confirmed",
+            htmlLink: "https://calendar.google.com/event?eid=123",
+            hangoutLink: "https://meet.google.com/abc-defg-hij",
+            start: { dateTime: "2026-12-18T10:30:00Z" },
+            end: { dateTime: "2026-12-18T11:00:00Z" },
+        };
+        const { impl, calls } = fakeFetch([() => json(200, created)]);
+        const provider = createGoogleCalendarProvider({ sendUpdates: "all" }, { fetchImpl: impl, auth });
+        const event = await provider.createEvent({
+            calendarId: "rep@example.test",
+            eventId: "nova1m9r0",
+            summary: "Sales meeting",
+            start: "2026-12-18T10:30:00Z",
+            end: "2026-12-18T11:00:00Z",
+            timezone: "Asia/Kolkata",
+            attendees: ["lead@example.test", "rep@example.test"],
+        });
+        assert.match(calls[0].url, /conferenceDataVersion=1/);
+        assert.equal(calls[0].body.conferenceData?.createRequest?.conferenceSolutionKey?.type, "hangoutsMeet");
+        assert.equal(event.meetLink, "https://meet.google.com/abc-defg-hij");
+        assert.equal(event.htmlLink, "https://calendar.google.com/event?eid=123");
+    });
 });

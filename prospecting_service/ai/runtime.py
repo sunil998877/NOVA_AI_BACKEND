@@ -2,7 +2,7 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional
 from ..config import ServiceSettings, load_settings
-from .claude_cli_provider import ClaudeCliProvider
+from .anthropic_provider import AnthropicProvider
 from .openai_provider import OpenAIProvider
 from .provider_interface import AIProvider, AIResponse
 from .structured_output import extract_json_object
@@ -19,16 +19,23 @@ class AIRuntime:
                 default_model=self.settings.openai_model,
                 base_url=self.settings.openai_base_url,
             ),
-            "claude_cli": ClaudeCliProvider(default_model=self.settings.claude_model),
+            "anthropic": AnthropicProvider(
+                api_key=self.settings.anthropic_api_key,
+                default_model=self.settings.anthropic_model,
+                base_url=self.settings.anthropic_base_url,
+            ),
         }
         self.usage_records: List[Dict[str, Any]] = []
 
     def select_provider(self, preferred: str = "") -> Optional[AIProvider]:
         order = []
-        if preferred and preferred in self.providers:
-            order.append(preferred)
-        if self.settings.default_ai_provider in self.providers and self.settings.default_ai_provider not in order:
-            order.append(self.settings.default_ai_provider)
+        alias_map = {"claude_cli": "anthropic", "claude": "anthropic"}
+        pref = alias_map.get(preferred, preferred)
+        if pref and pref in self.providers:
+            order.append(pref)
+        default_name = alias_map.get(self.settings.default_ai_provider, self.settings.default_ai_provider)
+        if default_name in self.providers and default_name not in order:
+            order.append(default_name)
         for name in self.providers:
             if name not in order:
                 order.append(name)

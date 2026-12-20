@@ -23,6 +23,7 @@ import {
 import { LeadIntakeService } from "../services/leads/leadIntake.service.js";
 import { Suppression } from "../models/suppression.model.js";
 import { processProspectingJob } from "../services/queue/processors/prospecting.processor.js";
+import { runAutoProspectingTick } from "../services/prospecting/autoProspectingScheduler.js";
 
 describe("Prospecting integration and compliance guards", () => {
     it("registers all 9 prospecting schema tables without duplicating leads", () => {
@@ -254,5 +255,42 @@ describe("Prospecting integration and compliance guards", () => {
         });
         assert.equal(completed.onboardingCompleted, true);
         assert.equal(completed.prospectingRun, null);
+    });
+
+    it("continuous auto-prospecting pauses at backlog limit and starts when under backlog", async () => {
+        const paused = await runAutoProspectingTick({
+            force: true,
+            query: async (sql) => {
+                if (sql.includes("FROM prospecting_profiles")) return [{ organization_id: 7 }];
+                if (sql.includes("FROM prospecting_campaigns") && sql.includes("RUNNING")) return [];
+                if (sql.includes("COUNT(*) AS cnt FROM prospecting_campaigns")) return [{ cnt: 1 }];
+                if (sql.includes("COUNT(*) AS cnt FROM leads")) return [{ cnt: 22 }];
+                return [];
+            },
+            findProfile: async () => ({ organization_id: 7, onboarding_completed: true }),
+            autoStart: async () => ({ campaign: { id: 99 } }),
+        });
+        assert.equal(paused.results[0].action, "paused");
+        assert.equal(paused.results[0].reason, "PROSPECT_BACKLOG_FULL");
+
+        let startedOrg = null;
+        const started = await runAutoProspectingTick({
+            force: true,
+            query: async (sql) => {
+                if (sql.includes("FROM prospecting_profiles")) return [{ organization_id: 7 }];
+                if (sql.includes("FROM prospecting_campaigns") && sql.includes("RUNNING")) return [];
+                if (sql.includes("COUNT(*) AS cnt FROM prospecting_campaigns")) return [{ cnt: 1 }];
+                if (sql.includes("COUNT(*) AS cnt FROM leads")) return [{ cnt: 5 }];
+                return [];
+            },
+            findProfile: async () => ({ organization_id: 7, onboarding_completed: true }),
+            autoStart: async (orgId) => {
+                startedOrg = orgId;
+                return { campaign: { id: 101 } };
+            },
+        });
+        assert.equal(startedOrg, 7);
+        assert.equal(started.results[0].action, "started");
+        assert.equal(started.results[0].campaignId, 101);
     });
 });

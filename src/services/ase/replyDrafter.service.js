@@ -3,7 +3,7 @@ import { env } from "../../config/env.js";
 import { createChatCompletion } from "../../controllers/OpenAI/client.js";
 import { handleReplyViaSellbird, isSellbirdEnabled } from "../sellbird/sellbirdBridge.service.js";
 import { REPLY_INTENTS, REPLY_ROUTES } from "../../schema/inbound-email.schema.js";
-import { formatFirstName } from "../../utils/outreachEmail.js";
+import { formatFirstName, stripSignoff } from "../../utils/outreachEmail.js";
 import { isGroundedResearch } from "./companyResearch.service.js";
 import { findConversationClaims } from "./emailQuality.service.js";
 import { REVIEW_FLAGS } from "./replyIntent.service.js";
@@ -190,7 +190,18 @@ export function guardReplyDraft({ subject = "", text = "" } = {}, context = {}) 
 function signature(seller) {
     const name = seller?.senderName || env.novaSenderName || "NOVA AI";
     const brand = seller?.brandName && seller.brandName.toLowerCase() !== name.toLowerCase() ? `\n${seller.brandName}` : "";
-    return `Best regards,\n${name}${brand}`;
+    return `${name}${brand}`;
+}
+
+function attachCleanSignature(rawBody, seller) {
+    const sig = signature(seller);
+    let body = stripSignoff(String(rawBody || "").replace(/\s*Best regards[\s\S]*$/i, "")).trim();
+    if (sig) {
+        const escaped = sig.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        body = body.replace(new RegExp(`\\n+[ \\t]*${escaped}[ \\t]*$`, "i"), "").trim();
+        return `${body}\n\n${sig}`;
+    }
+    return body;
 }
 
 export function templateReply({ intent, firstName, seller }) {
@@ -286,7 +297,7 @@ ${String(inbound.body_text || "").slice(0, 3000)}
 INTENT: ${intent}
 TASK: ${intentInstruction(intent, seller)}
 
-Rules: under 120 words; plain text; greet "Hi ${formatFirstName(lead.first_name || String(lead.name || "").split(" ")[0])},"; no placeholders; never invent pricing, features, integrations, customers, statistics, guarantees, discounts or deadlines; never claim a call or meeting happened or is booked; do not reference anything not in CONVERSATION HISTORY; end with "${signature(seller).replace(/\n/g, "\\n")}".
+Rules: under 120 words; plain text; greet "Hi ${formatFirstName(lead.first_name || String(lead.name || "").split(" ")[0])},"; no placeholders; never invent pricing, features, integrations, customers, statistics, guarantees, discounts or deadlines; never claim a call or meeting happened or is booked; do not reference anything not in CONVERSATION HISTORY; never write "Best regards" or any sign-off phrase; end with "${signature(seller).replace(/\n/g, "\\n")}".
 Return JSON: {"text": "...", "needsHumanInput": ["..."], "usedFacts": ["..."]}`;
 }
 
@@ -342,9 +353,7 @@ export async function generateReplyDraft({ lead, inbound, classification, seller
                 stage: String(intent || "engaged").toLowerCase(),
             });
             if (handled?.ok && handled.should_reply && handled.reply_body) {
-                const bodyText = String(handled.reply_body).trim();
-                const sig = signature(seller);
-                text = /best regards/i.test(bodyText) ? bodyText : `${bodyText}\n\n${sig}`;
+                text = attachCleanSignature(handled.reply_body, seller);
                 method = "sellbird_handler";
             }
         } catch {
@@ -370,7 +379,7 @@ export async function generateReplyDraft({ lead, inbound, classification, seller
             });
             const parsed = JSON.parse(response.choices?.[0]?.message?.content || "{}");
             if (typeof parsed.text === "string" && parsed.text.trim()) {
-                text = parsed.text.trim();
+                text = attachCleanSignature(parsed.text, seller);
                 needsHumanInput = Array.isArray(parsed.needsHumanInput) ? parsed.needsHumanInput.map(String).slice(0, 6) : [];
                 usedFacts = Array.isArray(parsed.usedFacts) ? parsed.usedFacts.map(String).slice(0, 10) : [];
                 method = "model";

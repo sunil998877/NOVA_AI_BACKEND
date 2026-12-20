@@ -1,5 +1,6 @@
 import { Lead } from "../../../models/lead.model.js";
 import { storeOutreachDraft } from "../../ase/leadEmailDrafter.service.js";
+import { hasFirstOutreachBeenSent } from "../../ase/emailEngine/salesEmailEngine.service.js";
 import { emitOrgEvent, publishAseEvent } from "../realtime.js";
 
 function readMetadata(lead) {
@@ -34,7 +35,11 @@ export async function processEmailPersonalizationJob(job) {
     }
 
     const meta = readMetadata(lead);
-    if (meta.outreach_email?.subject && meta.outreach_email?.text && !meta.outreach_email?.sent_at) {
+    if (hasFirstOutreachBeenSent(lead, meta)) {
+        if (meta.outreach_status === "writing") await markOutreachStatus(lead, orgId, "sent");
+        return { skipped: true, reason: "already_sent", subject: meta.outreach_email?.subject || null };
+    }
+    if (meta.outreach_email?.subject && meta.outreach_email?.text) {
         if (meta.outreach_status === "writing") await markOutreachStatus(lead, orgId, "ready");
         return { skipped: true, reason: "draft_exists", subject: meta.outreach_email.subject };
     }
@@ -53,7 +58,12 @@ export async function processEmailPersonalizationJob(job) {
     });
 
     const fresh = await Lead.findById(lead.id, orgId);
-    const research = readMetadata(fresh || lead).company_research || meta.company_research || null;
+    const freshMeta = readMetadata(fresh || lead);
+    if (hasFirstOutreachBeenSent(fresh || lead, freshMeta)) {
+        if (freshMeta.outreach_status === "writing") await markOutreachStatus(fresh || lead, orgId, "sent");
+        return { skipped: true, reason: "already_sent", subject: freshMeta.outreach_email?.subject || null };
+    }
+    const research = freshMeta.company_research || meta.company_research || null;
 
     let drafted = null;
     try {

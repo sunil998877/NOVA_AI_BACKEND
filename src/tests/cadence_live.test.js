@@ -185,7 +185,7 @@ describe("Smart cadence end-to-end (live DB, simulated providers)", () => {
         const held = await CadenceStep.findById(ORG, missed.id);
         assert.equal(held.status, "PENDING_APPROVAL");
         assert.match(held.draft.text, /(tried|attempted) (calling|to call|to reach)/i);
-        assert.equal((held.draft.text.match(/Best regards/g) || []).length, 1);
+        assert.doesNotMatch(held.draft.text, /Best regards/i);
         assert.doesNotMatch(held.draft.text, /as discussed|great speaking|our conversation/i);
         assert.equal(held.draft.grounding, "conservative");
 

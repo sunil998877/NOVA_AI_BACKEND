@@ -50,6 +50,7 @@ def clean_email_parts(subject: str, body: str) -> Tuple[str, str]:
     text = re.sub(r"[ \t]+-[ \t]+", ", ", text)
     text = re.sub(r"\s+([,.?])", r"\1", text)
     text = re.sub(r"!", ".", text)
+    text = re.sub(r"^((?:hi|hello|dear)\b[^\n.!?,]{1,40},)[ \t]*\n?[ \t]*(?=\S)", r"\1\n\n", text, flags=re.IGNORECASE)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     return subj, text
 

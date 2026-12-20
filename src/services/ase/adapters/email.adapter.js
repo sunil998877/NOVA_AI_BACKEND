@@ -8,7 +8,7 @@ import { Lead } from "../../../models/lead.model.js";
 import { LeadEvent } from "../../../models/lead-event.model.js";
 import { resolvePublicBaseUrl } from "../../../utils/publicBaseUrl.js";
 import { bodyToHtml, sanitizeOutreachEmail, stripMarkdownStars } from "../../../utils/outreachEmail.js";
-import { isSendableDraft, recordSentOutreach, toStoredOutreachEmail } from "../emailEngine/salesEmailEngine.service.js";
+import { isSendableDraft, readLeadMetadata, recordSentOutreach, toStoredOutreachEmail } from "../emailEngine/salesEmailEngine.service.js";
 import { prepareAseTrackedHtml } from "../aseEmailTracking.js";
 import { isSellbirdExactFormatEnabled, isSellbirdPlainTextEnabled } from "../../sellbird/sellbirdBridge.service.js";
 
@@ -126,7 +126,7 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
             currentMeta = {
                 ...currentMeta,
                 company_research: companyResearch || currentMeta.company_research || null,
-                outreach_email: currentMeta.outreach_email || {
+                outreach_email: outgoing || currentMeta.outreach_email || {
                     subject,
                     text: bodyText,
                     html: bodyHtml,
@@ -143,7 +143,9 @@ export class NovaEmailAdapter extends BaseChannelAdapter {
         const markSent = async () => {
             if (!lead.id || payload.subject) return;
             try {
-                await Lead.updateById(lead.id, { metadata: recordSentOutreach(currentMeta, sentEmail) }, lead.organization_id || 1);
+                const freshLead = await Lead.findById(lead.id, lead.organization_id || 1).catch(() => null);
+                const latestMeta = freshLead ? { ...currentMeta, ...readLeadMetadata(freshLead) } : currentMeta;
+                await Lead.updateById(lead.id, { metadata: recordSentOutreach(latestMeta, sentEmail) }, lead.organization_id || 1);
             } catch (err) {
                 console.warn(`[EmailEngine] could not record sent outreach for lead ${lead.id}: ${err.message}`);
             }

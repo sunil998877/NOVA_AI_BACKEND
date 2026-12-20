@@ -166,6 +166,9 @@ async def draft_email(body: DraftEmailRequest):
         booking_url=body.booking_url,
         allowed_domains=body.allowed_domains,
         allowed_phones=body.allowed_phones,
+        validation_feedback=body.validation_feedback,
+        previous_draft=body.previous_draft,
+        industry_context=body.industry_context,
     )
     if not res.get("ok"):
         raise HTTPException(status_code=502, detail=res.get("error") or "draft_failed")

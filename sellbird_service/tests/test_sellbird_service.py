@@ -124,3 +124,106 @@ def test_email_style_rules_and_cleanup():
         max_words=60,
     )
     assert clean_probs == []
+
+    _, split_body = clean_email_parts(
+        "nocode.mba tech stack",
+        "Hi Seth, Your site runs Google Analytics, Meta Pixel and Next.js. That manual research costs hours each week. Want me to send it over?",
+    )
+    assert split_body.startswith("Hi Seth,\n\nYour site runs")
+
+
+def test_draft_email_injects_validation_feedback_for_regeneration(monkeypatch):
+    import sellbird_service.app as app_mod
+
+    captured_prompts = []
+
+    async def fake_complete(sys_prompt, user_prompt, **kwargs):
+        captured_prompts.append(user_prompt)
+        return {
+            "ok": True,
+            "text": '{"subject":"contra marketplace outbound","body":"Hi Contra team,\\n\\nContra runs a commission free freelance marketplace for independent software teams, and manual prospect research slows outbound.\\n\\nWant me to send over five researched target accounts?","angle":"marketplace_outbound"}',
+            "provider": "mock",
+            "model": "mock-claude",
+        }
+
+    monkeypatch.setattr(app_mod.writer_agent.runtime, "complete", fake_complete)
+    resp = client.post(
+        "/v1/draft-email",
+        headers=_auth_headers(),
+        json={
+            "lead": {"company": "Contra", "email": "hello@contra.com"},
+            "research": {"company": "Contra", "domain": "contra.com", "summary": "Commission-free freelance marketplace"},
+            "seller": {"company": "NOVA AI", "sender_name": "NOVA AI"},
+            "step_purpose": "first_touch",
+            "sender_domain": "evokeaisolutions.com",
+            "industry_context": {"label": "Software", "keywords": ["software", "marketplace"]},
+            "previous_draft": {
+                "subject": "contra punjab",
+                "body": "Hi Contra team,\n\nWant me to send over 5 researched project matches?",
+            },
+            "validation_feedback": [
+                "ERROR UNSUPPORTED_NUMBER: Remove unverified numeric digits and spell out small counts in words.",
+                "WARNING WEAK_INDUSTRY_RELEVANCE: Include Software / marketplace industry terms.",
+                "WARNING RESEARCH_NOT_USED: Reuse verified phrases from Research.",
+            ],
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["ok"] is True
+    assert data["rewritten"] is True
+    assert "five researched target accounts" in data["body"]
+    assert len(captured_prompts) == 1
+    assert "MANDATORY REGENERATION FIXES" in captured_prompts[0]
+    assert "ERROR UNSUPPORTED_NUMBER" in captured_prompts[0]
+    assert "WARNING WEAK_INDUSTRY_RELEVANCE" in captured_prompts[0]
+    assert "WARNING RESEARCH_NOT_USED" in captured_prompts[0]
+    assert "Industry Context:" in captured_prompts[0]
+
+
+def test_draft_email_preserves_summary_and_target_market_when_facts_are_huge(monkeypatch):
+    import sellbird_service.app as app_mod
+
+    captured_prompts = []
+
+    async def fake_complete(sys_prompt, user_prompt, **kwargs):
+        captured_prompts.append(user_prompt)
+        return {
+            "ok": True,
+            "text": '{"subject":"blend-ed training outreach","body":"Hi there,\\n\\nBlend-ed serves training companies across healthcare and cybersecurity. Manual buyer research slows outreach.\\n\\nWant me to send five researched target accounts?","angle":"multi_sector_training"}',
+            "provider": "mock",
+            "model": "mock-claude",
+        }
+
+    monkeypatch.setattr(app_mod.writer_agent.runtime, "complete", fake_complete)
+    huge_facts = [
+        {
+            "field": "website_summary",
+            "value": f"Detailed fact {i} " + ("x" * 600),
+            "sourceUrl": f"https://www.blend-ed.com/page-{i}",
+            "sourceTitle": f"Blend-ed Page {i}",
+        }
+        for i in range(10)
+    ]
+    resp = client.post(
+        "/v1/draft-email",
+        headers=_auth_headers(),
+        json={
+            "lead": {"company": "Blend-ed", "email": "nadheem@blend-ed.com"},
+            "research": {
+                "facts": huge_facts,
+                "domain": "blend-ed.com",
+                "company": "Blend-ed",
+                "summary": "Blend-ed is an AI-powered LMS built on Open edX for training companies.",
+                "coreServices": "AI-powered LMS platform, AI course creator, white-label branding",
+                "targetAudience": "Training companies in healthcare, cybersecurity, and energy sectors.",
+            },
+            "seller": {"company": "NOVA AI", "sender_name": "NOVA AI"},
+            "step_purpose": "first_touch",
+        },
+    )
+    assert resp.status_code == 200
+    assert len(captured_prompts) == 1
+    assert "Blend-ed is an AI-powered LMS built on Open edX for training companies." in captured_prompts[0]
+    assert "AI-powered LMS platform, AI course creator" in captured_prompts[0]
+    assert "Training companies in healthcare, cybersecurity, and energy sectors." in captured_prompts[0]

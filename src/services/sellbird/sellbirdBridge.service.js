@@ -180,19 +180,30 @@ export async function draftViaSellbird(payload = {}) {
 }
 
 export function cleanLeadCompanyName(rawCompany = "", domain = "") {
-    const text = String(rawCompany || "").trim();
-    const looksLikeArticle = !text
-        || /^(?:the\s+)?(?:top|best)?\s*\d+\b/i.test(text)
-        || /\(\s*20\d{2}\s*\)/.test(text)
-        || /\b(?:platforms in|companies in|directory|listings?|guide to)\b/i.test(text)
-        || text.length > 60;
-    if (looksLikeArticle && domain) {
-        const root = String(domain).trim().toLowerCase().replace(/^www\./, "").split(".")[0];
+    const raw = String(rawCompany || "").trim();
+    const isUrlLike = /^(?:https?:\/\/|www\.)/i.test(raw) || /^[a-z0-9-]+(?:\.[a-z0-9-]+)+\/?$/i.test(raw);
+    let effectiveDomain = String(domain || "").trim();
+    if (isUrlLike && !effectiveDomain) {
+        try {
+            effectiveDomain = new URL(raw.startsWith("http") ? raw : `https://${raw}`).hostname;
+        } catch {
+            effectiveDomain = raw;
+        }
+    }
+    const deBracketed = raw.replace(/\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+    const looksLikeArticle = !deBracketed
+        || isUrlLike
+        || /^(?:the\s+)?(?:top|best)?\s*\d+\b/i.test(deBracketed)
+        || /\(\s*20\d{2}\s*\)/.test(deBracketed)
+        || /\b(?:platforms in|companies in|directory|listings?|guide to)\b/i.test(deBracketed)
+        || deBracketed.length > 60;
+    if (looksLikeArticle && effectiveDomain) {
+        const root = effectiveDomain.toLowerCase().replace(/^www\./, "").split(".")[0];
         if (root) {
             return root.charAt(0).toUpperCase() + root.slice(1);
         }
     }
-    return text;
+    return deBracketed || raw;
 }
 
 export async function handleReplyViaSellbird(payload = {}) {
@@ -302,4 +313,184 @@ export function evaluateSellbirdGateLocal({
         held: uniqueReasons.length > 0,
         heldReasons: uniqueReasons,
     };
+}
+
+const NON_FIXABLE_SELLBIRD_WARNINGS = new Set([
+    "EMAIL_CONSENT_NOT_GRANTED",
+    "INSUFFICIENT_RESEARCH",
+    "DISPUTED_FACTS_EXCLUDED",
+    "INDUSTRY_NOT_IDENTIFIED",
+    "SHORTER_THAN_GUIDELINE",
+    "NO_CLEAR_VALUE_PROPOSITION",
+    "BRAND_NOT_NAMED",
+]);
+
+export function getSellbirdWriterMaxAttempts() {
+    const raw = Number(process.env.SELLBIRD_WRITER_MAX_ATTEMPTS || process.env.ASE_EMAIL_MAX_ATTEMPTS || 3);
+    if (!Number.isFinite(raw)) return 3;
+    return Math.min(Math.max(Math.trunc(raw), 1), 5);
+}
+
+export function extractFixableSellbirdWarnings(warnings = []) {
+    return [...new Set((Array.isArray(warnings) ? warnings : []).map(String).filter((w) => w && !NON_FIXABLE_SELLBIRD_WARNINGS.has(w)))];
+}
+
+export function evaluateSellbirdDraftNeedsRegen({
+    hardGatePassed = true,
+    hardGateFailures = [],
+    warnings = [],
+    gateHeld = false,
+    styleProblems = [],
+    qualityScore = 100,
+    researchGrounded = true,
+} = {}) {
+    const failures = Array.isArray(hardGateFailures) ? hardGateFailures.filter(Boolean) : [];
+    const fixableWarnings = extractFixableSellbirdWarnings(warnings);
+    const styles = Array.isArray(styleProblems) ? styleProblems.filter(Boolean) : [];
+    const minScore = researchGrounded ? 65 : 60;
+    const score = Number.isFinite(Number(qualityScore)) ? Number(qualityScore) : 0;
+    const needsRegen = !hardGatePassed
+        || failures.length > 0
+        || Boolean(gateHeld)
+        || styles.length > 0
+        || fixableWarnings.length > 0
+        || score < minScore;
+    return {
+        needsRegen,
+        fixableWarnings,
+        failures,
+    };
+}
+
+export function rankSellbirdCandidate({
+    hardGatePassed = true,
+    hardGateFailures = [],
+    warnings = [],
+    gateHeld = false,
+    styleProblems = [],
+    qualityScore = 0,
+} = {}) {
+    const failures = Array.isArray(hardGateFailures) ? hardGateFailures.filter(Boolean) : [];
+    const fixableWarnings = extractFixableSellbirdWarnings(warnings);
+    const styles = Array.isArray(styleProblems) ? styleProblems.filter(Boolean) : [];
+    const cleanHardGate = Boolean(hardGatePassed) && failures.length === 0;
+    return (cleanHardGate ? 10000 : -failures.length * 1000)
+        + (!gateHeld ? 5000 : 0)
+        + (styles.length === 0 ? 1000 : -styles.length * 100)
+        - (fixableWarnings.length * 150)
+        + (Number(qualityScore) || 0);
+}
+
+function summarizeResearchHints(research = {}) {
+    if (!research || typeof research !== "object") return "";
+    const snippets = [];
+    if (research.summary) snippets.push(String(research.summary).trim().slice(0, 180));
+    if (research.coreServices) snippets.push(String(research.coreServices).trim().slice(0, 120));
+    const factValues = [
+        ...(Array.isArray(research.facts) ? research.facts : []),
+        ...(Array.isArray(research.signals) ? research.signals : []),
+        ...(Array.isArray(research.verified_facts) ? research.verified_facts : []),
+    ]
+        .map((item) => (typeof item === "string" ? item : item?.value || item?.detail || item?.title || ""))
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+        .slice(0, 3);
+    snippets.push(...factValues);
+    return [...new Set(snippets)].filter(Boolean).join(" | ").slice(0, 340);
+}
+
+function summarizeIndustryHints(industry = {}, research = {}) {
+    const terms = [
+        ...(Array.isArray(industry?.keywords) ? industry.keywords : []),
+        ...(String(industry?.opportunity || "").toLowerCase().match(/[a-z][a-z0-9-]{4,}/g) || []).slice(0, 5),
+        ...(String(research?.coreServices || "").toLowerCase().match(/[a-z][a-z0-9-]{4,}/g) || []).slice(0, 4),
+    ]
+        .map((t) => String(t || "").trim())
+        .filter((t) => t.length >= 4);
+    return [...new Set(terms)].slice(0, 8).join(", ");
+}
+
+export function buildSellbirdValidationFeedback({
+    hardGateFailures = [],
+    warnings = [],
+    gateHeldReasons = [],
+    styleProblems = [],
+    qualityScore = 100,
+    qualityBreakdown = null,
+    company = "",
+    firstName = "",
+    industry = null,
+    research = null,
+} = {}) {
+    const notes = [];
+    const failures = [...new Set((Array.isArray(hardGateFailures) ? hardGateFailures : []).map(String).filter(Boolean))];
+    const fixableWarnings = extractFixableSellbirdWarnings(warnings);
+    const held = [...new Set((Array.isArray(gateHeldReasons) ? gateHeldReasons : []).map(String).filter(Boolean))];
+    const styles = [...new Set((Array.isArray(styleProblems) ? styleProblems : []).map(String).filter(Boolean))];
+    const researchHints = summarizeResearchHints(research);
+    const industryHints = summarizeIndustryHints(industry, research);
+    const industryLabel = industry?.label || industry?.subIndustry || "";
+
+    for (const failure of failures) {
+        if (failure === "UNSUPPORTED_NUMBER") {
+            notes.push("ERROR UNSUPPORTED_NUMBER: Remove unverified numeric digits (like '5', '3', '10') from the body and CTA. Spell out small counts in words ('five', 'three', 'two') unless quoting an exact number from Research.");
+        } else if (failure === "PLACEHOLDER_TEXT") {
+            notes.push("ERROR PLACEHOLDER_TEXT: Remove all bracketed text, placeholders, template tokens, or raw URLs.");
+        } else if (failure === "UNGROUNDED_COMPANY_CLAIM") {
+            notes.push("ERROR UNGROUNDED_COMPANY_CLAIM: Verified public research is unavailable for this company; do not state factual claims about what the company builds, offers, or operates. Frame the email neutrally around general industry workflows.");
+        } else if (failure === "UNSUPPORTED_COMPANY_CLAIM") {
+            notes.push(`ERROR UNSUPPORTED_COMPANY_CLAIM: State company facts using ONLY exact words and facts present in Research${researchHints ? ` (${researchHints})` : ""}; do not extrapolate or invent company claims.`);
+        } else if (failure === "ASSUMED_JOB_TITLE") {
+            notes.push("ERROR ASSUMED_JOB_TITLE: Recipient role is unverified; do not assume or mention any job title (CEO, Founder, Director, Manager, etc.).");
+        } else if (failure === "ASSERTED_PROSPECT_PROBLEM") {
+            notes.push("ERROR ASSERTED_PROSPECT_PROBLEM: Do not assert 'your team struggles' or 'clearly you have problems'; describe operational trade-offs neutrally.");
+        } else if (failure === "IMPLIES_PRIOR_CONVERSATION") {
+            notes.push("ERROR IMPLIES_PRIOR_CONVERSATION: Do not imply any prior email, call, or conversation.");
+        } else if (failure === "SUBJECT_TOO_LONG" || failure === "BODY_TOO_LONG") {
+            notes.push(`ERROR ${failure}: Keep subject 2 to 5 lowercase words and body strictly under 55 words.`);
+        } else {
+            notes.push(`ERROR ${failure}: Remove any unverified statistics, pricing, guarantees, or unsupported claims so hard validation passes.`);
+        }
+    }
+
+    if (held.length > 0) {
+        notes.push(`ERROR GATE_HELD (${held.join(", ")}): Remove all external URLs, links, domain names, and phone numbers.`);
+    }
+
+    if (styles.length > 0) {
+        notes.push(`ERROR STYLE_PROBLEMS (${styles.join(", ")}): Plain text only, lowercase 2 to 5 word subject (never 'quick question'), no dashes, no exclamation marks, no bullets, one question mark total, no AI cliches, no sign-off.`);
+    }
+
+    for (const warning of fixableWarnings) {
+        if (warning === "RESEARCH_NOT_USED") {
+            notes.push(`WARNING RESEARCH_NOT_USED: Reuse specific verified words and facts directly from Research in your observation sentence${researchHints ? ` (verified facts: ${researchHints})` : ""}.`);
+        } else if (warning === "WEAK_INDUSTRY_RELEVANCE") {
+            notes.push(`WARNING WEAK_INDUSTRY_RELEVANCE: Naturally include terminology relevant to ${industryLabel || "their verified industry"}${industryHints ? ` (for example: ${industryHints})` : ""}.`);
+        } else if (warning === "WEAK_COMPANY_PERSONALIZATION") {
+            notes.push(`WARNING WEAK_COMPANY_PERSONALIZATION: Mention ${company || "the company"} naturally and ground the opening sentence in their exact Research services or signals${researchHints ? ` (${researchHints})` : ""}.`);
+        } else if (warning === "GREETING_NAME_MISMATCH") {
+            notes.push(`WARNING GREETING_NAME_MISMATCH: Start the email with '${firstName && firstName !== "there" ? `Hi ${firstName},` : `Hi ${company || "there"}${company ? " team" : ""},`}'.`);
+        } else if (warning === "WEAK_CTA" || warning === "MULTIPLE_QUESTIONS") {
+            notes.push(`WARNING ${warning}: End with exactly one simple yes/no question offering a concrete free next step (only one '?' in the entire email).`);
+        } else if (warning === "MARKETING_LANGUAGE") {
+            notes.push("WARNING MARKETING_LANGUAGE: Remove hype or marketing buzzwords (innovative, powerful, seamless, cutting-edge, robust) and write plain conversational English.");
+        } else if (warning === "FALSE_FOLLOW_UP_REFERENCE") {
+            notes.push("WARNING FALSE_FOLLOW_UP_REFERENCE: Do not reference an earlier note or follow-up on a first outreach email.");
+        } else if (warning.includes("DUPLICATE") || warning.includes("SIMILAR") || warning.includes("REPEATED")) {
+            notes.push(`WARNING ${warning}: Pick a fresh angle and completely different phrasing so it does not repeat previous drafts.`);
+        } else {
+            notes.push(`WARNING ${warning}: Adjust wording to resolve ${warning}.`);
+        }
+    }
+
+    if (Number(qualityScore) < 65 && qualityBreakdown && typeof qualityBreakdown === "object") {
+        const weakAreas = Object.entries(qualityBreakdown)
+            .filter(([key, val]) => key !== "novaValueProposition" && val && typeof val.score === "number" && typeof val.max === "number" && val.score < val.max * 0.6)
+            .map(([key, val]) => `${key} (${val.score}/${val.max})`);
+        if (weakAreas.length > 0) {
+            notes.push(`LOW_QUALITY_SCORE (${qualityScore}/100): Strengthen ${weakAreas.join(", ")} using verified Research and Industry terms.`);
+        }
+    }
+
+    return [...new Set(notes)];
 }

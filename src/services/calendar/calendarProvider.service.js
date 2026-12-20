@@ -112,15 +112,21 @@ export function createGoogleCalendarProvider(config = env.calendar, { fetchImpl 
             { status: res.status, retryable: res.status >= 500 || res.status === 429 }
         );
 
-    const toResult = (event, created) => ({
-        eventId: event.id,
-        status: event.status,
-        htmlLink: event.htmlLink || null,
-        iCalUID: event.iCalUID || null,
-        start: event.start?.dateTime || null,
-        end: event.end?.dateTime || null,
-        created,
-    });
+    const toResult = (event, created) => {
+        const videoEntry = Array.isArray(event.conferenceData?.entryPoints)
+            ? event.conferenceData.entryPoints.find((ep) => ep?.entryPointType === "video" && ep?.uri)
+            : null;
+        return {
+            eventId: event.id,
+            status: event.status,
+            htmlLink: event.htmlLink || null,
+            meetLink: event.hangoutLink || videoEntry?.uri || null,
+            iCalUID: event.iCalUID || null,
+            start: event.start?.dateTime || null,
+            end: event.end?.dateTime || null,
+            created,
+        };
+    };
 
     return {
         name: "google",
@@ -152,8 +158,14 @@ export function createGoogleCalendarProvider(config = env.calendar, { fetchImpl 
                 end: { dateTime: new Date(end).toISOString(), timeZone: timezone },
                 attendees: attendees.filter(Boolean).map((email) => ({ email })),
                 reminders: { useDefault: true },
+                conferenceData: {
+                    createRequest: {
+                        requestId: `${eventId}-meet`,
+                        conferenceSolutionKey: { type: "hangoutsMeet" },
+                    },
+                },
             };
-            const res = await request(calendarId, "POST", `${eventPath(calendarId)}?sendUpdates=${sendUpdates}`, body);
+            const res = await request(calendarId, "POST", `${eventPath(calendarId)}?sendUpdates=${sendUpdates}&conferenceDataVersion=1`, body);
             if (res.ok) return toResult(res.data, true);
             if (res.status === 409) {
                 const existing = await request(calendarId, "GET", eventPath(calendarId, eventId));
