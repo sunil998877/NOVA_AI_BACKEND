@@ -380,8 +380,13 @@ class EmailReplyListenerService {
                                     organizationIds: Array.isArray(config.organizationIds) ? config.organizationIds : null,
                                     senderAccountId: config.senderAccountId || null,
                                 });
+                                let processedAmbiguous = false;
                                 if (result?.processed) {
                                     processedCount++;
+                                    processedAmbiguous = Boolean(result.ambiguous);
+                                }
+                                if (processedAmbiguous) {
+                                    continue;
                                 }
                             }
 
@@ -496,6 +501,37 @@ class EmailReplyListenerService {
         }
 
         if (match.ambiguous) {
+            const cleanSubj = String(subject || "").replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, "").trim().toLowerCase();
+            if (cleanSubj && cleanFrom) {
+                const subjRows = await query(
+                    `SELECT fe.id AS enrollment_id, fe.lead_id, fe.organization_id
+                     FROM follow_up_enrollments fe
+                     INNER JOIN leads l ON l.id = fe.lead_id AND l.organization_id = fe.organization_id
+                     WHERE LOWER(l.email) = ?
+                       AND LOWER(TRIM(COALESCE(fe.initial_subject, ''))) = ?
+                     ORDER BY fe.id DESC
+                     LIMIT 1`,
+                    [cleanFrom, cleanSubj]
+                ).catch(() => []);
+                if (subjRows && subjRows.length > 0) {
+                    const hit = subjRows[0];
+                    const resolvedLead = await Lead.findById(hit.lead_id, hit.organization_id).catch(() => null);
+                    const resolvedEnr = await FollowUpEnrollment.findById(hit.enrollment_id, hit.organization_id).catch(() => null);
+                    if (resolvedLead) {
+                        match = {
+                            lead: resolvedLead,
+                            enrollment: resolvedEnr,
+                            organization_id: Number(hit.organization_id),
+                            matchedBy: "SUBJECT_DISAMBIGUATED",
+                            ambiguous: false,
+                        };
+                        matchedOrgId = Number(hit.organization_id);
+                    }
+                }
+            }
+        }
+
+        if (match.ambiguous) {
             const ambOrg = Number(match.organization_id || matchedOrgId || 0);
             const ambLead = match.candidateIds?.[0];
             if (!ambOrg || !ambLead) return { processed: true, ambiguous: true };
@@ -524,6 +560,9 @@ class EmailReplyListenerService {
                 lead = await Lead.findByEmail(candidateOrgId, cleanFrom);
                 if (lead) break;
             }
+        }
+        if (!lead && !mailboxOrgId && (!Array.isArray(organizationIds) || organizationIds.length === 0)) {
+            lead = await Lead.findByEmailAnyOrg(cleanFrom);
         }
 
         if (!lead) return null;

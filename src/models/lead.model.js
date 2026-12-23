@@ -317,6 +317,15 @@ export const Lead = {
                AND do_not_contact = 0
                AND status NOT IN ('CLOSED_WON', 'CLOSED_LOST', 'CLOSED_UNQUALIFIED', 'SUPPRESSED_DNC', 'ATTEMPTED', 'WARM_TRANSFER', 'HANDED_OFF', 'CALLBACK_SCHEDULED')
                AND next_action IN ('EMAIL', 'CALL', 'WAIT')
+               AND NOT (
+                   next_action = 'EMAIL'
+                   AND EXISTS (
+                       SELECT 1 FROM follow_up_enrollments fe
+                       WHERE fe.lead_id = ${table}.id
+                         AND fe.organization_id = ${table}.organization_id
+                         AND fe.status IN ('active', 'ACTIVE')
+                   )
+               )
              ORDER BY priority DESC, next_action_time ASC
              LIMIT ?`,
             [now, Math.max(take * 3, 20)]
