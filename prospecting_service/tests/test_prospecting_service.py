@@ -155,6 +155,18 @@ def test_malformed_ipv6_urls_do_not_raise():
     assert normalize_website_url("https://[not-ipv6]/about") == ""
 
 
+def test_malformed_marked_section_html_does_not_raise():
+    from prospecting_service.modules.profiler import extract_page_summary, extract_phones_from_html, _find_candidate_links
+
+    bad_html = "<html><body><![Vd[broken binary garbage</body></html>"
+    assert extract_phones_from_html(bad_html, domain="acme.com") == []
+    assert _find_candidate_links("https://acme.com", bad_html) == {}
+    summary = extract_page_summary("https://acme.com", "home", bad_html, domain="acme.com")
+    assert summary["url"] == "https://acme.com"
+    assert extract_from_jsonld(bad_html, "https://acme.com") == []
+    assert extract_from_html_cards(bad_html, "https://acme.com") == []
+
+
 def test_anthropic_provider_and_runtime_alias(monkeypatch):
     from prospecting_service.ai.anthropic_provider import AnthropicProvider
 
@@ -477,6 +489,18 @@ def test_malformed_ipv6_urls_do_not_raise():
     assert same_site_url("https://acmelearn.com", "//[broken-host/about") == ""
     assert normalize_domain("https://[not-ipv6]/about") == ""
     assert normalize_website_url("https://[not-ipv6]/about") == ""
+
+
+def test_malformed_marked_section_html_does_not_raise():
+    from prospecting_service.modules.profiler import extract_page_summary, extract_phones_from_html, _find_candidate_links
+
+    bad_html = "<html><body><![Vd[broken binary garbage</body></html>"
+    assert extract_phones_from_html(bad_html, domain="acme.com") == []
+    assert _find_candidate_links("https://acme.com", bad_html) == {}
+    summary = extract_page_summary("https://acme.com", "home", bad_html, domain="acme.com")
+    assert summary["url"] == "https://acme.com"
+    assert extract_from_jsonld(bad_html, "https://acme.com") == []
+    assert extract_from_html_cards(bad_html, "https://acme.com") == []
 
 
 def test_anthropic_provider_and_runtime_alias(monkeypatch):

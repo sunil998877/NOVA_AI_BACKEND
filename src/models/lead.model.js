@@ -2,6 +2,7 @@ import { execute, query } from "../config/db.js";
 import { leadSchema } from "../schema/lead.schema.js";
 import { mapRow } from "./mapRow.js";
 import { phoneDigitKeys, phoneLookupKeys } from "../services/leads/phoneNumber.service.js";
+import { removeFollowUpTaskJobs } from "../services/queue/enqueue.js";
 
 const { table, columns, updatable } = leadSchema;
 const UPDATABLE = new Set(updatable);
@@ -38,6 +39,10 @@ const toLead = (row) => {
     } else {
         mapped.callback = null;
     }
+    const openCount = Number(row.email_open_count ?? mapped.email_open_count ?? 0);
+    mapped.email_open_count = Number.isFinite(openCount) ? openCount : 0;
+    mapped.email_opened = mapped.email_open_count > 0 || Boolean(row.email_opened_at);
+    mapped.email_opened_at = row.email_opened_at || null;
     return mapped;
 };
 
@@ -222,7 +227,9 @@ export const Lead = {
                     cb.status AS callback_status,
                     cb.sla_status AS callback_sla_status,
                     cb.notes AS callback_notes,
-                    cb_u.fullName AS callback_rep_name
+                    cb_u.fullName AS callback_rep_name,
+                    COALESCE(ev_open.email_open_count, 0) AS email_open_count,
+                    ev_open.email_opened_at AS email_opened_at
              FROM ${table} l
              LEFT JOIN users u ON u.id = COALESCE(l.assigned_rep_id, l.user_id)
              LEFT JOIN (
@@ -236,9 +243,18 @@ export const Lead = {
                  ) c2 ON c1.id = c2.max_id
              ) cb ON cb.lead_id = l.id
              LEFT JOIN users cb_u ON cb.assigned_rep_id = cb_u.id
+             LEFT JOIN (
+                 SELECT lead_id,
+                        COUNT(*) AS email_open_count,
+                        MAX(created_at) AS email_opened_at
+                 FROM lead_events
+                 WHERE organization_id = ?
+                   AND event_type = 'EMAIL_OPENED'
+                 GROUP BY lead_id
+             ) ev_open ON ev_open.lead_id = l.id
              WHERE ${whereSql}
              ORDER BY l.created_at DESC, l.priority DESC LIMIT ${safeLimit} OFFSET ${safeSkip}`,
-            params
+            [Number(orgId), ...params]
         );
         const countRows = await query(`SELECT COUNT(*) AS total FROM ${table} l WHERE ${whereSql}`, params);
         return { items: rows.map(toLead), total: Number(countRows[0]?.total || 0) };
@@ -264,6 +280,32 @@ export const Lead = {
             [orgId]
         );
         return Object.fromEntries(rows.map((r) => [r.source, Number(r.total)]));
+    },
+
+    async countEmailOpens(orgId) {
+        const targetOrgId = Number(orgId);
+        const [openedRows, sentRows] = await Promise.all([
+            query(
+                `SELECT COUNT(DISTINCT lead_id) AS opened_leads
+                 FROM lead_events
+                 WHERE organization_id = ? AND event_type = 'EMAIL_OPENED'`,
+                [targetOrgId]
+            ).catch(() => [{ opened_leads: 0 }]),
+            query(
+                `SELECT COUNT(*) AS sent_leads
+                 FROM ${table}
+                 WHERE organization_id = ?
+                   AND (
+                       COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(attempt_counters, '$.email')) AS UNSIGNED), 0) > 0
+                       OR JSON_EXTRACT(metadata, '$.outreach_email.sent_at') IS NOT NULL
+                   )`,
+                [targetOrgId]
+            ).catch(() => [{ sent_leads: 0 }]),
+        ]);
+        const openedLeads = Number(openedRows[0]?.opened_leads || 0);
+        const sentLeads = Math.max(Number(sentRows[0]?.sent_leads || 0), openedLeads);
+        const openRate = sentLeads > 0 ? Math.min(100, Math.round((openedLeads / sentLeads) * 1000) / 10) : 0;
+        return { openedLeads, sentLeads, openRate };
     },
 
     async findDueForAction(limit = 20, now = new Date()) {
@@ -402,7 +444,39 @@ export const Lead = {
             params.push(orgId);
         }
         await execute(sql, params);
-        return this.findById(id, orgId);
+        const updated = await this.findById(id, orgId);
+        const nextStatus = String(updated?.status || "").toUpperCase();
+        const isDncFieldTouched = fields.do_not_contact !== undefined || fields.status !== undefined;
+        const isDncUpdate = isDncFieldTouched && (
+            Boolean(updated?.do_not_contact)
+            || nextStatus === "SUPPRESSED_DNC"
+            || nextStatus === "DNC"
+        );
+        if (updated && isDncUpdate) {
+            const targetOrgId = Number(orgId || updated.organization_id || 1);
+            const taskRows = await query(
+                `SELECT id FROM follow_up_tasks
+                 WHERE lead_id = ? AND organization_id = ? AND status IN ('SCHEDULED', 'PROCESSING') AND sent_at IS NULL`,
+                [Number(id), targetOrgId]
+            ).catch(() => []);
+            await execute(
+                `UPDATE follow_up_tasks
+                 SET status = 'CANCELLED', last_error = 'Lead marked DNC'
+                 WHERE lead_id = ? AND organization_id = ? AND status IN ('SCHEDULED', 'PROCESSING') AND sent_at IS NULL`,
+                [Number(id), targetOrgId]
+            ).catch(() => {});
+            await execute(
+                `UPDATE follow_up_enrollments
+                 SET status = 'stopped_do_not_contact', paused_reason = 'Lead marked DNC', completed_at = COALESCE(completed_at, NOW())
+                 WHERE lead_id = ? AND organization_id = ?
+                   AND status NOT IN ('completed', 'stopped_meeting_booked', 'stopped_handoff', 'stopped_unsubscribed', 'stopped_do_not_contact', 'stopped')`,
+                [Number(id), targetOrgId]
+            ).catch(() => {});
+            if (taskRows.length > 0) {
+                await removeFollowUpTaskJobs(targetOrgId, taskRows.map((r) => Number(r.id))).catch(() => 0);
+            }
+        }
+        return updated;
     },
 
     async deleteById(id, orgId = null) {

@@ -683,6 +683,7 @@ export const followUpEngine = {
     },
 
     async handleSuppression(leadId, orgId = 1, reason = "Compliance suppression / DNC activated") {
+        await FollowUpTask.cancelPendingForLead(leadId, reason, orgId).catch(() => []);
         const enrollment = await FollowUpEnrollment.findActiveByLeadId(leadId, orgId);
         if (!enrollment) return;
 
@@ -856,6 +857,7 @@ export const followUpEngine = {
         if (scope === "sequence" || scope === "campaign") {
             const seqId = Number(id);
             await FollowUpSequence.updateById(seqId, { is_active: 0 }, targetOrgId);
+            await FollowUpTask.deferInFlightForPause({ orgId: targetOrgId, sequenceId: seqId }).catch(() => []);
 
             const enrollments = await query(
                 `SELECT id, lead_id FROM follow_up_enrollments WHERE organization_id = ? AND sequence_id = ? AND (status = 'active' OR status = 'ACTIVE')`,
@@ -877,10 +879,11 @@ export const followUpEngine = {
         }
 
         const settings = await FollowUpAutomation.pause(targetOrgId, reason, user);
+        const deferredTaskIds = await FollowUpTask.deferInFlightForPause({ orgId: targetOrgId }).catch(() => []);
         try {
             await eventBus.publish("FOLLOWUP_PAUSED", { organization_id: targetOrgId, scope: "organization", reason });
         } catch (_) {}
-        return { scope: "organization", settings };
+        return { scope: "organization", settings, deferredCount: deferredTaskIds.length };
     },
 
     async resumeAutomation({ scope = "organization", id = null, user = {}, orgId = 1 } = {}) {
@@ -948,6 +951,7 @@ export const followUpEngine = {
         if (scope === "sequence" || scope === "campaign") {
             const seqId = Number(id);
             await FollowUpSequence.updateById(seqId, { is_active: 0 }, targetOrgId);
+            await FollowUpTask.deferInFlightForPause({ orgId: targetOrgId, sequenceId: seqId }).catch(() => []);
 
             const enrollments = await query(
                 `SELECT id, lead_id FROM follow_up_enrollments

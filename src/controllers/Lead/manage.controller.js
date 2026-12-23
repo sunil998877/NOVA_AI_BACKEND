@@ -263,9 +263,12 @@ export const updateLead = asyncHandler(async (req, res) => {
 
 export const leadStats = asyncHandler(async (req, res) => {
     const orgId = Number(req.user.organization_id || 1);
-    const byStatus = await Lead.countByStatus(orgId);
-    const bySource = await Lead.countBySource(orgId);
-    const callbackStats = await Callback.countStats(orgId);
+    const [byStatus, bySource, callbackStats, emailStats] = await Promise.all([
+        Lead.countByStatus(orgId),
+        Lead.countBySource(orgId),
+        Callback.countStats(orgId),
+        Lead.countEmailOpens(orgId),
+    ]);
     const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
 
     return res.status(200).json({
@@ -274,6 +277,7 @@ export const leadStats = asyncHandler(async (req, res) => {
             byStatus,
             bySource,
             callbacks: callbackStats,
+            email: emailStats,
         },
     });
 });

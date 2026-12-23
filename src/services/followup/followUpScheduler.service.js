@@ -66,10 +66,41 @@ class FollowUpSchedulerService {
         if (!dueTasks || dueTasks.length === 0) return;
 
         for (const task of dueTasks) {
+            const orgId = Number(task.organization_id || 1);
+            const isOrgActive = await FollowUpAutomation.isAutomationActive(orgId);
+            if (!isOrgActive) {
+                continue;
+            }
+            const sequence = await FollowUpSequence.findById(task.sequence_id, orgId);
+            if (sequence && !sequence.is_active) {
+                continue;
+            }
+            if (task.lead_id) {
+                const lead = await Lead.findById(task.lead_id, orgId);
+                if (!lead || !lead.email || lead.do_not_contact || String(lead.status || "").toUpperCase() === "SUPPRESSED_DNC" || String(lead.status || "").toUpperCase() === "DNC") {
+                    await FollowUpTask.cancelPendingForLead(task.lead_id, "Lead missing or marked DNC", orgId).catch(() => {});
+                    if (task.enrollment_id) {
+                        await FollowUpEnrollment.cancel(task.enrollment_id, "Lead marked DNC", orgId).catch(() => {});
+                    }
+                    continue;
+                }
+                const domain = String(lead.email).split("@")[1] || null;
+                const suppressed = await Suppression.isSuppressed(orgId, { email: lead.email, phone: lead.phone, domain });
+                if (suppressed) {
+                    await FollowUpTask.cancelPendingForLead(task.lead_id, suppressed.reason || "Suppression match", orgId).catch(() => {});
+                    if (task.enrollment_id) {
+                        await FollowUpEnrollment.cancel(task.enrollment_id, "Lead on suppression list", orgId).catch(() => {});
+                    }
+                    continue;
+                }
+                if (lead.metadata?.outreach_hold?.held) {
+                    continue;
+                }
+            }
             const queued = await enqueueFollowUpTaskJob(task);
             if (queued) {
                 await eventBus.publish("FOLLOWUP_SCHEDULED", {
-                    organization_id: Number(task.organization_id || 1),
+                    organization_id: orgId,
                     lead_id: task.lead_id || null,
                     channel: "EMAIL",
                     status: "QUEUED",
@@ -111,6 +142,13 @@ class FollowUpSchedulerService {
                 if (heldLead?.metadata?.outreach_hold?.held) {
                     return;
                 }
+                if (!heldLead || !heldLead.email || heldLead.do_not_contact || ["SUPPRESSED_DNC", "DNC"].includes(String(heldLead.status || "").toUpperCase())) {
+                    await FollowUpTask.cancelPendingForLead(task.lead_id, "Lead missing or marked DNC", orgId).catch(() => {});
+                    if (task.enrollment_id) {
+                        await FollowUpEnrollment.cancel(task.enrollment_id, "Lead marked DNC", orgId).catch(() => {});
+                    }
+                    return;
+                }
             }
 
             const claimed = await FollowUpTask.claimForProcessing(task.id, orgId);
@@ -143,10 +181,10 @@ class FollowUpSchedulerService {
 
                 const lead = await Lead.findById(task.lead_id, orgId);
                 if (lead?.metadata?.outreach_hold?.held) {
-                    await FollowUpTask.updateById(task.id, { status: "SCHEDULED" }, orgId).catch(() => {});
+                    await FollowUpTask.releaseProcessingToScheduled(task.id, orgId).catch(() => {});
                     return;
                 }
-                if (!lead || !lead.email || lead.do_not_contact) {
+                if (!lead || !lead.email || lead.do_not_contact || ["SUPPRESSED_DNC", "DNC"].includes(String(lead.status || "").toUpperCase())) {
                     await FollowUpTask.updateById(task.id, { status: "CANCELLED", last_error: "Lead missing or marked DNC" }, orgId);
                     await FollowUpEnrollment.cancel(enrollment.id, "Lead marked DNC", orgId);
                     return;
@@ -155,6 +193,8 @@ class FollowUpSchedulerService {
                     if (lead.email_consent?.status === "DENIED") {
                         await FollowUpTask.updateById(task.id, { status: "CANCELLED", last_error: "Email consent denied" }, orgId);
                         await FollowUpEnrollment.cancel(enrollment.id, "Email consent denied", orgId);
+                    } else {
+                        await FollowUpTask.releaseProcessingToScheduled(task.id, orgId).catch(() => {});
                     }
                     return;
                 }
@@ -212,7 +252,57 @@ class FollowUpSchedulerService {
                     return;
                 }
 
-                const recheckEnrollment = await FollowUpEnrollment.findById(enrollment.id, orgId);
+                const [recheckOrgActive, recheckSequence, recheckLead, recheckEnrollment] = await Promise.all([
+                    FollowUpAutomation.isAutomationActive(orgId),
+                    FollowUpSequence.findById(task.sequence_id, orgId),
+                    Lead.findById(task.lead_id, orgId),
+                    FollowUpEnrollment.findById(enrollment.id, orgId),
+                ]);
+
+                if (!recheckOrgActive || (recheckSequence && !recheckSequence.is_active)) {
+                    await FollowUpTask.releaseProcessingToScheduled(task.id, orgId).catch(() => {});
+                    return;
+                }
+
+                if (recheckLead?.metadata?.outreach_hold?.held) {
+                    await FollowUpTask.releaseProcessingToScheduled(task.id, orgId).catch(() => {});
+                    return;
+                }
+
+                if (!recheckLead || !recheckLead.email || recheckLead.do_not_contact || ["SUPPRESSED_DNC", "DNC"].includes(String(recheckLead.status || "").toUpperCase())) {
+                    await FollowUpTask.updateById(task.id, {
+                        status: "CANCELLED",
+                        last_error: "Lead missing or marked DNC before dispatch",
+                    }, orgId);
+                    await FollowUpEnrollment.cancel(enrollment.id, "Lead marked DNC", orgId).catch(() => {});
+                    return;
+                }
+
+                if (!isConsentGranted(recheckLead.email_consent)) {
+                    if (recheckLead.email_consent?.status === "DENIED") {
+                        await FollowUpTask.updateById(task.id, { status: "CANCELLED", last_error: "Email consent denied before dispatch" }, orgId);
+                        await FollowUpEnrollment.cancel(enrollment.id, "Email consent denied", orgId).catch(() => {});
+                    } else {
+                        await FollowUpTask.releaseProcessingToScheduled(task.id, orgId).catch(() => {});
+                    }
+                    return;
+                }
+
+                const recheckDomain = recheckLead.email.split("@")[1] || null;
+                const recheckSuppressed = await Suppression.isSuppressed(orgId, {
+                    email: recheckLead.email,
+                    phone: recheckLead.phone,
+                    domain: recheckDomain,
+                });
+                if (recheckSuppressed) {
+                    await FollowUpTask.updateById(task.id, {
+                        status: "CANCELLED",
+                        last_error: `Suppression match before dispatch: ${recheckSuppressed.reason || "DNC"}`,
+                    }, orgId);
+                    await FollowUpEnrollment.cancel(enrollment.id, "Lead on suppression list", orgId).catch(() => {});
+                    return;
+                }
+
                 if (!recheckEnrollment || (recheckEnrollment.status !== "active" && recheckEnrollment.status !== "ACTIVE")) {
                     await FollowUpTask.updateById(task.id, {
                         status: recheckEnrollment?.status === "paused_reply_received" ? "BLOCKED_REPLY" : "CANCELLED",
@@ -230,12 +320,12 @@ class FollowUpSchedulerService {
                 const idempotencyKey = `followup_${enrollment.id}_step_${task.step_number}_task_${task.id}_try_${Number(task.retry_count || 0)}`;
                 const deliveryResult = await unifiedDeliveryService.deliverSingle({
                     orgId,
-                    to: lead.email,
+                    to: recheckLead.email,
                     subject: task.subject,
                     text: task.body_text,
                     html: task.body_html,
                     headers,
-                    leadId: lead.id,
+                    leadId: recheckLead.id,
                     idempotencyKey,
                 });
 
@@ -288,10 +378,15 @@ class FollowUpSchedulerService {
                         idempotency_key: `lead_${lead.id}_step_${task.step_number}_sent`,
                     });
                 } else if (deliveryResult.status === "SKIPPED") {
+                    const reason = deliveryResult.skipReason || "Compliance check skipped";
+                    const isDncOrConsent = /DNC|CONSENT_DENIED|SUPPRESS|OPT.?OUT/i.test(reason);
                     await FollowUpTask.updateById(task.id, {
-                        status: "SKIPPED",
-                        last_error: deliveryResult.skipReason || "Compliance check skipped",
+                        status: isDncOrConsent ? "CANCELLED" : "SKIPPED",
+                        last_error: reason,
                     }, orgId);
+                    if (isDncOrConsent && enrollment?.id) {
+                        await FollowUpEnrollment.cancel(enrollment.id, reason, orgId).catch(() => {});
+                    }
                 } else {
                     const retries = (task.retry_count || 0) + 1;
                     if (retries < 3) {

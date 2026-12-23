@@ -1,6 +1,6 @@
 import { getOpenAiClient } from "../../controllers/OpenAI/client.js";
 import { tryPlaybookEmail, followupTypeForStep } from "../ase/salesPlaybook.service.js";
-import { applySellbirdExactFormat, cleanLeadCompanyName, draftViaSellbird, handleReplyViaSellbird, isSellbirdEnabled, isSellbirdExactFormatEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled } from "../sellbird/sellbirdBridge.service.js";
+import { applySellbirdExactFormat, cleanLeadCompanyName, draftViaSellbird, handleReplyViaSellbird, isSellbirdEnabled, isSellbirdExactFormatEnabled, isSellbirdFallbackToNovaEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled } from "../sellbird/sellbirdBridge.service.js";
 import { stripSignoff } from "../../utils/outreachEmail.js";
 
 function shouldBypassAi(options = {}) {
@@ -29,7 +29,7 @@ export const followUpContentService = {
         const targetAudience = research.targetAudience || company;
 
         if (!shouldBypassAi(options)) {
-            if (isSellbirdWriterEnabled() && stepNumber !== 4) {
+            if (isSellbirdWriterEnabled() && (!options.requireVideoConcept || stepNumber !== 4)) {
                 const domain = research.domain || (safeLead.email?.includes("@") ? safeLead.email.split("@")[1] : "");
                 const cleanCompany = cleanLeadCompanyName(company, domain) || company;
                 const sbDraft = await draftViaSellbird({
@@ -64,6 +64,9 @@ export const followUpContentService = {
                         videoConcept: null,
                     };
                 }
+                if (!isSellbirdFallbackToNovaEnabled()) {
+                    throw new Error("Sellbird follow-up writer failed and SELLBIRD_FALLBACK_TO_NOVA is false");
+                }
             }
             const client = getOpenAiClient();
             if (client) {
@@ -79,7 +82,7 @@ export const followUpContentService = {
                         research,
                     });
                     if (aiResult) return aiResult;
-                } catch (_) {}
+                } catch (_) { }
             }
         }
 
@@ -250,7 +253,7 @@ JSON output: { "subject": "Re: ${ctx.initialSubject}", "text": "...", "html": "<
                             html: `<p>${text.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`,
                         };
                     }
-                } catch (_) {}
+                } catch (_) { }
             }
             const client = getOpenAiClient();
             if (client) {
@@ -279,7 +282,7 @@ JSON output: { "subject": "${subject}", "text": "...", "html": "<p>...</p>" }`;
                             html: `<p>${text.replace(/\n\n/g, "</p><p>").replace(/\n/g, "<br>")}</p>`,
                         };
                     }
-                } catch (_) {}
+                } catch (_) { }
             }
         }
 

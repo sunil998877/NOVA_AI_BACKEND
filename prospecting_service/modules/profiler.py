@@ -5,7 +5,16 @@ from typing import Any, Dict, List
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
+from bs4.builder import ParserRejectedMarkup
 from .http_safety import normalize_domain, normalize_website_url, safe_fetch_text, same_site_url
+
+
+def _safe_soup(html: str) -> BeautifulSoup:
+    raw = html or ""
+    try:
+        return BeautifulSoup(raw, "html.parser")
+    except (ParserRejectedMarkup, AssertionError, ValueError):
+        return BeautifulSoup("", "html.parser")
 
 TECH_SIGNATURES: Dict[str, List[str]] = {
     "WordPress": [r"wp-content/", r"wp-includes/"],
@@ -85,7 +94,7 @@ def normalize_extracted_phone(raw: str, domain: str = "") -> str:
 def extract_phones_from_html(html: str, domain: str = "") -> List[str]:
     if not html:
         return []
-    soup = BeautifulSoup(html, "html.parser")
+    soup = _safe_soup(html)
     found: List[str] = []
     seen: set[str] = set()
 
@@ -169,7 +178,7 @@ def detect_ats_boards(html: str) -> List[Dict[str, str]]:
 
 def extract_page_summary(url: str, page_type: str, html: str, domain: str = "") -> Dict[str, Any]:
     phones = extract_phones_from_html(html or "", domain=domain)
-    soup = BeautifulSoup(html or "", "html.parser")
+    soup = _safe_soup(html or "")
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
     title = soup.title.get_text(" ", strip=True) if soup.title else ""
@@ -192,7 +201,7 @@ def extract_page_summary(url: str, page_type: str, html: str, domain: str = "") 
 
 
 def _find_candidate_links(base_url: str, html: str) -> Dict[str, str]:
-    soup = BeautifulSoup(html or "", "html.parser")
+    soup = _safe_soup(html or "")
     links: Dict[str, str] = {}
     for a in soup.find_all("a", href=True):
         href = str(a.get("href") or "").strip()

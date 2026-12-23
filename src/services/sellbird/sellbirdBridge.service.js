@@ -59,6 +59,10 @@ export function isSellbirdB2bAutoOutreachEnabled() {
     return isSellbirdEnabled() && String(process.env.SELLBIRD_B2B_AUTO_OUTREACH || "false").toLowerCase() === "true";
 }
 
+export function isSellbirdFallbackToNovaEnabled() {
+    return String(process.env.SELLBIRD_FALLBACK_TO_NOVA || "true").toLowerCase() !== "false";
+}
+
 export function buildSellbirdComplianceFooter({ sellerName = "NOVA AI" } = {}) {
     const brand = String(process.env.SELLBIRD_COMPLIANCE_BRAND || sellerName || "NOVA AI").trim();
     const address = String(process.env.SELLBIRD_COMPLIANCE_ADDRESS || "").trim();
@@ -121,7 +125,7 @@ export function createSellbirdOpenAiAdapter(fallbackClient = null) {
                             messages: Array.isArray(params.messages) ? params.messages : [],
                             model: String(params.model || ""),
                             expect_json: expectJson,
-                            role: "general",
+                            role: String(params.sellbirdRole || "general"),
                         });
                         return {
                             id: `sellbird_${Date.now()}`,
@@ -137,9 +141,9 @@ export function createSellbirdOpenAiAdapter(fallbackClient = null) {
                             usage: data.usage || { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
                         };
                     } catch (error) {
-                        const fallbackAllowed = String(process.env.SELLBIRD_FALLBACK_TO_NOVA || "true").toLowerCase() !== "false";
-                        if (fallbackAllowed && fallbackClient?.chat?.completions?.create) {
-                            return fallbackClient.chat.completions.create(params);
+                        if (isSellbirdFallbackToNovaEnabled() && fallbackClient?.chat?.completions?.create) {
+                            const { sellbirdRole: _unused, ...nativeParams } = params;
+                            return fallbackClient.chat.completions.create(nativeParams);
                         }
                         throw error;
                     }

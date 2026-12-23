@@ -41,6 +41,9 @@ class SellbirdSettings:
     service_secret: str
     ai_provider: str
     claude_model: str
+    anthropic_api_key: str
+    anthropic_model: str
+    anthropic_base_url: str
     ai_timeout_seconds: float
     ai_max_retries: int
     max_daily_calls: int
@@ -57,13 +60,26 @@ class SellbirdSettings:
     writer_style_retries: int
 
 
+def _default_anthropic_model() -> str:
+    explicit = os.getenv("SELLBIRD_ANTHROPIC_MODEL", "").strip()
+    if explicit:
+        return explicit
+    raw_claude = os.getenv("SELLBIRD_CLAUDE_MODEL", "").strip()
+    if raw_claude.lower().startswith("claude-") and " " not in raw_claude:
+        return raw_claude
+    return "claude-haiku-4-5-20251001"
+
+
 def load_settings() -> SellbirdSettings:
     return SellbirdSettings(
         host=os.getenv("SELLBIRD_HOST", "127.0.0.1").strip() or "127.0.0.1",
         port=int(os.getenv("SELLBIRD_PORT", "8093")),
         service_secret=os.getenv("SELLBIRD_SERVICE_SECRET", "").strip(),
-        ai_provider=os.getenv("SELLBIRD_AI_PROVIDER", "claude_cli").strip().lower() or "claude_cli",
+        ai_provider=os.getenv("SELLBIRD_AI_PROVIDER", "anthropic").strip().lower() or "anthropic",
         claude_model=os.getenv("SELLBIRD_CLAUDE_MODEL", "").strip(),
+        anthropic_api_key=os.getenv("ANTHROPIC_API_KEY", "").strip(),
+        anthropic_model=_default_anthropic_model(),
+        anthropic_base_url=os.getenv("ANTHROPIC_BASE_URL", "https://api.anthropic.com/v1").strip().rstrip("/"),
         ai_timeout_seconds=float(os.getenv("SELLBIRD_TIMEOUT_SECONDS", "90")),
         ai_max_retries=int(os.getenv("SELLBIRD_AI_MAX_RETRIES", "1")),
         max_daily_calls=max(1, int(os.getenv("SELLBIRD_MAX_DAILY_CALLS", "150"))),

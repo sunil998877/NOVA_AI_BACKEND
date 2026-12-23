@@ -1,4 +1,5 @@
 import { asyncHandler } from "../../utils/asyncHandler.js";
+import { isSellbirdWriterEnabled } from "../../services/sellbird/sellbirdBridge.service.js";
 import { getOpenAiClient } from "./client.js";
 
 export const generateFollowups = asyncHandler(async (req, res) => {
@@ -12,14 +13,17 @@ export const generateFollowups = asyncHandler(async (req, res) => {
         return res.status(500).json({ error: "OPENAI_API_KEY is not configured" });
     }
 
+    const systemRules = isSellbirdWriterEnabled()
+        ? 'You write concise plain-text B2B follow-up emails (30 to 55 words each, lowercase 2 to 5 word subject, no bullets, no exclamation marks, no AI cliches, no "Best regards", one clear question). Write exactly 4 follow-up emails as valid JSON {"followups": [{"subject": "...", "body": "..."}]}. No extra commentary.'
+        : 'You are NOVA. Write exactly 4 follow-up emails as JSON {"followups": [{"subject": "...", "body": "..."}]}. No extra commentary.';
+
     const completion = await client.chat.completions.create({
         model: "gpt-4o-mini",
         response_format: { type: "json_object" },
         messages: [
             {
                 role: "system",
-                content:
-                    "You are NOVA. Write exactly 4 follow-up emails as JSON {\"followups\": [{\"subject\": \"...\", \"body\": \"...\"}]}. No extra commentary.",
+                content: systemRules,
             },
             {
                 role: "user",

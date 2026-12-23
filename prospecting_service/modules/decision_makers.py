@@ -3,7 +3,15 @@ import re
 from typing import Any, Dict, List
 import httpx
 from bs4 import BeautifulSoup
+from bs4.builder import ParserRejectedMarkup
 from .http_safety import normalize_domain
+
+
+def _safe_soup(html: str) -> BeautifulSoup:
+    try:
+        return BeautifulSoup(html or "", "html.parser")
+    except (ParserRejectedMarkup, AssertionError, ValueError):
+        return BeautifulSoup("", "html.parser")
 
 NON_NAME_WORDS = frozenset({
     "about", "contact", "team", "staff", "leadership", "meet", "welcome", "home",
@@ -74,7 +82,7 @@ def _title_score(title: str, target_titles: List[str]) -> float:
 
 
 def extract_from_jsonld(html: str, source_url: str) -> List[Dict[str, Any]]:
-    soup = BeautifulSoup(html or "", "html.parser")
+    soup = _safe_soup(html or "")
     results: List[Dict[str, Any]] = []
     for script in soup.find_all("script", attrs={"type": re.compile(r"ld\+json", re.I)}):
         try:
@@ -131,7 +139,7 @@ def extract_from_jsonld(html: str, source_url: str) -> List[Dict[str, Any]]:
 
 
 def extract_from_html_cards(html: str, source_url: str) -> List[Dict[str, Any]]:
-    soup = BeautifulSoup(html or "", "html.parser")
+    soup = _safe_soup(html or "")
     for tag in soup(["script", "style", "noscript"]):
         tag.decompose()
     results: List[Dict[str, Any]] = []

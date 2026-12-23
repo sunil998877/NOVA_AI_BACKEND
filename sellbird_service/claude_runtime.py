@@ -127,7 +127,10 @@ class SellbirdRuntime:
             "within_budget": remaining > 0,
         }
 
-    def is_claude_ready(self) -> bool:
+    def is_anthropic_ready(self) -> bool:
+        return bool(self.settings.anthropic_api_key)
+
+    def is_claude_cli_ready(self) -> bool:
         if not self._exe:
             self._exe = _find_claude_executable()
         if not self._exe:
@@ -135,6 +138,104 @@ class SellbirdRuntime:
         if self._verified is None:
             self._verified = _supports_isolation_flags(self._exe)
         return bool(self._verified)
+
+    def is_claude_ready(self) -> bool:
+        if self.is_anthropic_ready():
+            return True
+        return self.is_claude_cli_ready()
+
+    def _resolve_anthropic_model(self, raw_model: str = "") -> str:
+        candidate = (raw_model or "").strip()
+        low = candidate.lower()
+        if low.startswith("claude-") and " " not in candidate:
+            return candidate
+        if "sonnet" in low and not low.startswith("gpt-"):
+            return "claude-sonnet-4-20250514"
+        if "haiku" in low and not low.startswith("gpt-"):
+            return "claude-haiku-4-5-20251001"
+        return (self.settings.anthropic_model or "claude-haiku-4-5-20251001").strip()
+
+    async def _run_anthropic(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        model: str = "",
+        timeout: float = 90.0,
+    ) -> Dict[str, Any]:
+        api_key = self.settings.anthropic_api_key
+        if not api_key:
+            return {"ok": False, "text": "", "provider": "anthropic", "error": "anthropic_api_key_missing"}
+
+        self._rollover_day()
+        if self._daily_calls >= self.settings.max_daily_calls:
+            return {"ok": False, "text": "", "provider": "anthropic", "error": "daily_budget_reached"}
+
+        chosen_model = self._resolve_anthropic_model(model)
+        payload: Dict[str, Any] = {
+            "model": chosen_model,
+            "max_tokens": 2048,
+            "temperature": 0.2,
+            "messages": [{"role": "user", "content": (user_prompt or "Continue.").strip()}],
+        }
+        if system_prompt:
+            payload["system"] = system_prompt
+
+        started = time.monotonic()
+        async with self._semaphore:
+            self._rollover_day()
+            if self._daily_calls >= self.settings.max_daily_calls:
+                return {"ok": False, "text": "", "provider": "anthropic", "error": "daily_budget_reached"}
+            self._daily_calls += 1
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    resp = await client.post(
+                        f"{self.settings.anthropic_base_url}/messages",
+                        headers={
+                            "x-api-key": api_key,
+                            "anthropic-version": "2023-06-01",
+                            "content-type": "application/json",
+                        },
+                        json=payload,
+                    )
+                duration_ms = int((time.monotonic() - started) * 1000)
+                if resp.status_code != 200:
+                    return {
+                        "ok": False,
+                        "text": "",
+                        "provider": "anthropic",
+                        "model": chosen_model,
+                        "duration_ms": duration_ms,
+                        "error": f"http_{resp.status_code}",
+                    }
+                data = resp.json()
+                blocks = data.get("content") or []
+                text = "".join(
+                    str(b.get("text") or "")
+                    for b in blocks
+                    if isinstance(b, dict) and b.get("type") == "text"
+                )
+                usage = data.get("usage") or {}
+                return {
+                    "ok": bool(text.strip()),
+                    "text": text,
+                    "provider": "anthropic",
+                    "model": str(data.get("model") or chosen_model),
+                    "input_tokens": int(usage.get("input_tokens") or 0),
+                    "output_tokens": int(usage.get("output_tokens") or 0),
+                    "cost_usd": 0.0,
+                    "duration_ms": duration_ms,
+                    "error": "" if text.strip() else "empty_response",
+                }
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "text": "",
+                    "provider": "anthropic",
+                    "model": chosen_model,
+                    "duration_ms": int((time.monotonic() - started) * 1000),
+                    "error": type(exc).__name__,
+                }
 
     async def _run_claude(
         self,
@@ -144,7 +245,7 @@ class SellbirdRuntime:
         model: str = "",
         timeout: float = 90.0,
     ) -> Dict[str, Any]:
-        if not self.is_claude_ready():
+        if not self.is_claude_cli_ready():
             return {"ok": False, "text": "", "provider": "claude_cli", "error": "claude_cli_unavailable"}
 
         self._rollover_day()
@@ -356,14 +457,25 @@ class SellbirdRuntime:
                 if expect_json:
                     res["text"] = _extract_json_block(res["text"])
                 return res
-            if self.is_claude_ready():
+            if self.is_anthropic_ready():
+                res = await self._run_anthropic(effective_system, user_prompt, model="", timeout=req_timeout)
+                if res.get("ok") and expect_json:
+                    res["text"] = _extract_json_block(res["text"])
+                return res
+            if self.is_claude_cli_ready():
                 res = await self._run_claude(effective_system, user_prompt, model="", timeout=req_timeout)
                 if res.get("ok") and expect_json:
                     res["text"] = _extract_json_block(res["text"])
                 return res
             return res
 
-        res = await self._run_claude(effective_system, user_prompt, model=model, timeout=req_timeout)
+        if self.is_anthropic_ready():
+            res = await self._run_anthropic(effective_system, user_prompt, model=model, timeout=req_timeout)
+        elif self.settings.ai_provider == "claude_cli" and self.is_claude_cli_ready():
+            res = await self._run_claude(effective_system, user_prompt, model=model, timeout=req_timeout)
+        else:
+            res = {"ok": False, "text": "", "provider": "anthropic", "error": "anthropic_api_key_missing"}
+
         if res.get("ok"):
             if expect_json:
                 res["text"] = _extract_json_block(res["text"])

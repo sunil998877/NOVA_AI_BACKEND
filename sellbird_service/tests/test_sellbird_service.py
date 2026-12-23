@@ -227,3 +227,60 @@ def test_draft_email_preserves_summary_and_target_market_when_facts_are_huge(mon
     assert "Blend-ed is an AI-powered LMS built on Open edX for training companies." in captured_prompts[0]
     assert "AI-powered LMS platform, AI course creator" in captured_prompts[0]
     assert "Training companies in healthcare, cybersecurity, and energy sectors." in captured_prompts[0]
+
+
+def test_runtime_uses_anthropic_messages_api_and_blocks_openai_fallback_when_disabled(monkeypatch):
+    import asyncio
+    from dataclasses import replace
+    import httpx
+    from sellbird_service.claude_runtime import SellbirdRuntime
+
+    captured = {}
+
+    class DummyResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "model": "claude-haiku-4-5-20251001",
+                "content": [{"type": "text", "text": '```json\n{"subject":"acme sdr hiring","body":"Hi Sam,\\n\\nSaw Acme opened two SDR roles. Manual account research slows ramp.\\n\\nWant five researched accounts?","angle":"hiring"}\n```'}],
+                "usage": {"input_tokens": 95, "output_tokens": 42},
+            }
+
+    class DummyAsyncClient:
+        def __init__(self, timeout=90.0):
+            captured["timeout"] = timeout
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["json"] = json
+            return DummyResp()
+
+    monkeypatch.setattr(httpx, "AsyncClient", DummyAsyncClient)
+
+    cfg = replace(
+        load_settings(),
+        ai_provider="anthropic",
+        anthropic_api_key="sk-ant-test",
+        anthropic_model="claude-haiku-4-5-20251001",
+        fallback_openai=False,
+        openai_api_key="sk-openai-should-not-be-used",
+    )
+    rt = SellbirdRuntime(settings=cfg)
+    assert rt.is_anthropic_ready() is True
+    assert rt.is_claude_ready() is True
+
+    out = asyncio.run(rt.complete("System rules", "Draft email", model="gpt-4o-mini", expect_json=True))
+    assert out["ok"] is True
+    assert out["provider"] == "anthropic"
+    assert out["model"] == "claude-haiku-4-5-20251001"
+    assert captured["url"] == "https://api.anthropic.com/v1/messages"
+    assert captured["json"]["model"] == "claude-haiku-4-5-20251001"
+    assert out["text"].startswith('{"subject":"acme sdr hiring"')

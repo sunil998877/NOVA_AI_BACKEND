@@ -17,7 +17,7 @@ import { composeFallbackEmail } from "./emailComposer.js";
 import { composeProfessionalFallbackEmail } from "./professionalEmailComposer.js";
 import { CONVERSATION_BLOCKERS, MIN_ACCEPTABLE_SCORE, MIN_AUTO_SEND_SCORE, scoreEmail, scoreEmailWithOpenAi, usedFactRefs } from "./emailScoring.js";
 import { buildFingerprint, checkSimilarity, normalizeForComparison } from "./emailSimilarity.js";
-import { applySellbirdExactFormat, buildSellbirdValidationFeedback, cleanLeadCompanyName, draftViaSellbird, evaluateSellbirdDraftNeedsRegen, evaluateSellbirdGateLocal, getSellbirdWriterMaxAttempts, isSellbirdExactFormatEnabled, isSellbirdGateEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled, rankSellbirdCandidate } from "../../sellbird/sellbirdBridge.service.js";
+import { applySellbirdExactFormat, buildSellbirdValidationFeedback, cleanLeadCompanyName, draftViaSellbird, evaluateSellbirdDraftNeedsRegen, evaluateSellbirdGateLocal, getSellbirdWriterMaxAttempts, isSellbirdExactFormatEnabled, isSellbirdFallbackToNovaEnabled, isSellbirdGateEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled, rankSellbirdCandidate } from "../../sellbird/sellbirdBridge.service.js";
 
 export const GENERATION_VERSION = "nova-sales-email/2.2";
 
@@ -689,6 +689,21 @@ export async function generateSalesEmail(lead, options = {}) {
 
         if (bestFormatted) {
             return bestFormatted;
+        }
+        if (!isSellbirdFallbackToNovaEnabled()) {
+            return {
+                generation_status: GENERATION_STATUS.FAILED_VALIDATION,
+                generator: "sellbird_claude",
+                subject: "",
+                text: "",
+                html: "",
+                quality_score: 0,
+                quality_band: "FAILED",
+                hard_gate: { passed: false, failures: ["SELLBIRD_WRITER_UNAVAILABLE"] },
+                validation_warnings: ["SELLBIRD_WRITER_UNAVAILABLE"],
+                qualityChecks: { eligibleToSend: false },
+                attempts: sellbirdAttempts.length,
+            };
         }
     }
     const client = options.client !== undefined ? options.client : getOpenAiClient();

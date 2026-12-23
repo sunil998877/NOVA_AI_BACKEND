@@ -46,10 +46,16 @@ async def verify_service_secret(request: Request, call_next):
 
 @app.get("/health")
 def health():
+    active_provider = (
+        "openai"
+        if settings.ai_provider == "openai"
+        else ("anthropic" if runtime.is_anthropic_ready() else settings.ai_provider)
+    )
     return {
         "ok": True,
         "service": "sellbird-bridge",
-        "ai_provider": settings.ai_provider,
+        "ai_provider": active_provider,
+        "anthropic_ready": runtime.is_anthropic_ready(),
         "claude_ready": runtime.is_claude_ready(),
         "openai_fallback": bool(settings.fallback_openai and settings.openai_api_key),
         "budget": runtime.budget_status(),

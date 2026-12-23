@@ -1,7 +1,7 @@
 import { query } from "../../config/db.js";
 import { env } from "../../config/env.js";
 import { createChatCompletion } from "../../controllers/OpenAI/client.js";
-import { handleReplyViaSellbird, isSellbirdEnabled } from "../sellbird/sellbirdBridge.service.js";
+import { handleReplyViaSellbird, isSellbirdEnabled, isSellbirdFallbackToNovaEnabled } from "../sellbird/sellbirdBridge.service.js";
 import { REPLY_INTENTS, REPLY_ROUTES } from "../../schema/inbound-email.schema.js";
 import { formatFirstName, stripSignoff } from "../../utils/outreachEmail.js";
 import { isGroundedResearch } from "./companyResearch.service.js";
@@ -361,7 +361,7 @@ export async function generateReplyDraft({ lead, inbound, classification, seller
         }
     }
 
-    if (!text && client) {
+    if (!text && client && (!isSellbirdEnabled() || isSellbirdFallbackToNovaEnabled())) {
         try {
             const response = await createChatCompletion(client, {
                 model: process.env.ASE_REPLY_MODEL || undefined,

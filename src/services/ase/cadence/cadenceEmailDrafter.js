@@ -13,7 +13,7 @@ import {
 } from "../emailEngine/salesEmailEngine.service.js";
 import { composeProfessionalFallbackEmail } from "../emailEngine/professionalEmailComposer.js";
 import { NOVA_CAPABILITIES } from "../emailEngine/productKnowledge.js";
-import { applySellbirdExactFormat, buildSellbirdValidationFeedback, cleanLeadCompanyName, draftViaSellbird, evaluateSellbirdDraftNeedsRegen, getSellbirdWriterMaxAttempts, isSellbirdExactFormatEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled, rankSellbirdCandidate } from "../../sellbird/sellbirdBridge.service.js";
+import { applySellbirdExactFormat, buildSellbirdValidationFeedback, cleanLeadCompanyName, draftViaSellbird, evaluateSellbirdDraftNeedsRegen, getSellbirdWriterMaxAttempts, isSellbirdExactFormatEnabled, isSellbirdFallbackToNovaEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled, rankSellbirdCandidate } from "../../sellbird/sellbirdBridge.service.js";
 
 const PURPOSE_BRIEF = {
     [STEP_PURPOSE.FIRST_TOUCH_EMAIL]: "Write a personalized cold first-touch outreach email. Introduce the sender and NOVA AI naturally, explain why we are reaching out, highlight a relevant industry challenge using only verified facts (or conditional phrasing when research is unavailable), and explain how NOVA AI helps (AI-powered prospect research, personalized email campaigns, automated follow-ups, engagement tracking, AI voice calling). Include one clear, non-aggressive CTA. Never mention any missed call or prior conversation.",
@@ -591,6 +591,9 @@ export async function draftCadenceEmail(
 
         if (bestCadenceResult) {
             return bestCadenceResult;
+        }
+        if (!isSellbirdFallbackToNovaEnabled()) {
+            throw new Error("Sellbird cadence writer failed and SELLBIRD_FALLBACK_TO_NOVA is false");
         }
     }
     if (client) {

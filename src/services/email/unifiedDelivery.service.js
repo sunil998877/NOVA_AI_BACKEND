@@ -2,6 +2,8 @@ import { SenderAccount } from "../../models/sender-account.model.js";
 import { EmailDelivery } from "../../models/email-delivery.model.js";
 import { Campaign } from "../../models/campaign.model.js";
 import { Mail } from "../../models/mail.model.js";
+import { Lead } from "../../models/lead.model.js";
+import { isConsentGranted } from "../ase/consent.service.js";
 import { smtpConnectionService } from "./smtpConnection.service.js";
 import { emailAccountService } from "./emailAccount.service.js";
 import { checkRecipientCompliance } from "./complianceCheck.service.js";
@@ -86,7 +88,30 @@ export const unifiedDeliveryService = {
         campaignId = null,
         mailId = null,
     }) {
-        const compliance = await checkRecipientCompliance(orgId, { email: to });
+        const preSendLead = leadId ? await Lead.findById(leadId, orgId).catch(() => null) : null;
+        if (preSendLead) {
+            const leadStatus = String(preSendLead.status || "").toUpperCase();
+            if (preSendLead.do_not_contact || leadStatus === "SUPPRESSED_DNC" || leadStatus === "DNC") {
+                return {
+                    success: false,
+                    status: "SKIPPED",
+                    skipReason: "DNC_FLAGGED",
+                };
+            }
+            if (preSendLead.email_consent && !isConsentGranted(preSendLead.email_consent)) {
+                return {
+                    success: false,
+                    status: "SKIPPED",
+                    skipReason: preSendLead.email_consent?.status === "DENIED" ? "CONSENT_DENIED" : "CONSENT_NOT_GRANTED",
+                };
+            }
+        }
+        const compliance = await checkRecipientCompliance(orgId, {
+            email: to,
+            phone: preSendLead?.phone || null,
+            do_not_contact: Boolean(preSendLead?.do_not_contact),
+            email_consent: preSendLead?.email_consent || null,
+        });
         if (!compliance.eligible) {
             return {
                 success: false,
