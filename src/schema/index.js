@@ -32,6 +32,18 @@ import { aseCadencePolicySchema, aseCadenceEnrollmentSchema, aseCadenceStepSchem
 import { inboundEmailSchema, emailReplyDraftSchema } from "./inbound-email.schema.js";
 import { salesMeetingSchema } from "./sales-meeting.schema.js";
 import { crmConnectionSchema } from "./crm-connection.schema.js";
+import {
+    prospectingProfileSchema,
+    prospectingCampaignSchema,
+    discoveredCompanySchema,
+    companySignalSchema,
+    discoveredContactSchema,
+    prospectQualificationSchema,
+    prospectingJobSchema,
+    prospectingImportLogSchema,
+    prospectingProviderConfigSchema,
+    prospectingSchemas,
+} from "./prospecting.schema.js";
 
 export const schemas = [
     organizationSchema,
@@ -74,6 +86,7 @@ export const schemas = [
     emailReplyDraftSchema,
     salesMeetingSchema,
     crmConnectionSchema,
+    ...prospectingSchemas,
 ];
 
 export const tableStatements = schemas.map((schema) => schema.createTable);
@@ -108,4 +121,13 @@ export {
     emailReplyDraftSchema,
     salesMeetingSchema,
     crmConnectionSchema,
+    prospectingProfileSchema,
+    prospectingCampaignSchema,
+    discoveredCompanySchema,
+    companySignalSchema,
+    discoveredContactSchema,
+    prospectQualificationSchema,
+    prospectingJobSchema,
+    prospectingImportLogSchema,
+    prospectingProviderConfigSchema,
 };

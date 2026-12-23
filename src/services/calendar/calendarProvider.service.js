@@ -1,5 +1,6 @@
 import { JWT, OAuth2Client } from "google-auth-library";
 import { env } from "../../config/env.js";
+import { createZoomMeeting, formatZoomEmailBlock, isZoomConfigured } from "./zoomMeeting.service.js";
 
 const GOOGLE_API = "https://www.googleapis.com/calendar/v3";
 const CALENDAR_SCOPE = "https://www.googleapis.com/auth/calendar";
@@ -112,15 +113,21 @@ export function createGoogleCalendarProvider(config = env.calendar, { fetchImpl 
             { status: res.status, retryable: res.status >= 500 || res.status === 429 }
         );
 
-    const toResult = (event, created) => ({
-        eventId: event.id,
-        status: event.status,
-        htmlLink: event.htmlLink || null,
-        iCalUID: event.iCalUID || null,
-        start: event.start?.dateTime || null,
-        end: event.end?.dateTime || null,
-        created,
-    });
+    const toResult = (event, created) => {
+        const videoEntry = Array.isArray(event.conferenceData?.entryPoints)
+            ? event.conferenceData.entryPoints.find((ep) => ep?.entryPointType === "video" && ep?.uri)
+            : null;
+        return {
+            eventId: event.id,
+            status: event.status,
+            htmlLink: event.htmlLink || null,
+            meetLink: event.hangoutLink || videoEntry?.uri || null,
+            iCalUID: event.iCalUID || null,
+            start: event.start?.dateTime || null,
+            end: event.end?.dateTime || null,
+            created,
+        };
+    };
 
     return {
         name: "google",
@@ -144,20 +151,60 @@ export function createGoogleCalendarProvider(config = env.calendar, { fetchImpl 
         },
 
         async createEvent({ calendarId, eventId, summary, description, start, end, timezone, attendees = [] }) {
+            let zoomJoinUrl = null;
+            let eventDescription = description || "";
+            if (isZoomConfigured()) {
+                const startDate = new Date(start);
+                const endDate = new Date(end);
+                const durationMinutes = Number.isFinite(endDate - startDate) && endDate > startDate
+                    ? Math.round((endDate - startDate) / 60000)
+                    : 30;
+                const zoom = await createZoomMeeting({
+                    topic: summary || "Discovery Meeting",
+                    startTime: startDate.toISOString(),
+                    durationMinutes,
+                    timezone,
+                    agenda: description || "",
+                });
+                if (zoom?.ok && zoom.joinUrl) {
+                    zoomJoinUrl = zoom.joinUrl;
+                    const block = formatZoomEmailBlock(zoom);
+                    eventDescription = [eventDescription, block.text].filter(Boolean).join("\n\n");
+                }
+            }
+
             const body = {
                 id: eventId,
                 summary,
-                description,
+                description: eventDescription,
+                ...(zoomJoinUrl ? { location: zoomJoinUrl } : {}),
                 start: { dateTime: new Date(start).toISOString(), timeZone: timezone },
                 end: { dateTime: new Date(end).toISOString(), timeZone: timezone },
                 attendees: attendees.filter(Boolean).map((email) => ({ email })),
                 reminders: { useDefault: true },
+                ...(zoomJoinUrl ? {} : {
+                    conferenceData: {
+                        createRequest: {
+                            requestId: `${eventId}-meet`,
+                            conferenceSolutionKey: { type: "hangoutsMeet" },
+                        },
+                    },
+                }),
             };
-            const res = await request(calendarId, "POST", `${eventPath(calendarId)}?sendUpdates=${sendUpdates}`, body);
-            if (res.ok) return toResult(res.data, true);
+            const conferenceParam = zoomJoinUrl ? "" : "&conferenceDataVersion=1";
+            const res = await request(calendarId, "POST", `${eventPath(calendarId)}?sendUpdates=${sendUpdates}${conferenceParam}`, body);
+            if (res.ok) {
+                const result = toResult(res.data, true);
+                if (zoomJoinUrl) result.meetLink = zoomJoinUrl;
+                return result;
+            }
             if (res.status === 409) {
                 const existing = await request(calendarId, "GET", eventPath(calendarId, eventId));
-                if (existing.ok && existing.data?.status !== "cancelled") return toResult(existing.data, false);
+                if (existing.ok && existing.data?.status !== "cancelled") {
+                    const result = toResult(existing.data, false);
+                    if (zoomJoinUrl && !result.meetLink) result.meetLink = zoomJoinUrl;
+                    return result;
+                }
                 throw new CalendarError("Event id already used by a cancelled event", "EVENT_ID_CONFLICT", { status: 409 });
             }
             throw failure(res, "EVENT_CREATE_FAILED");

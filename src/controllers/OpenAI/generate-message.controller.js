@@ -1,6 +1,7 @@
-﻿import { Conversation } from "../../models/conversation.model.js";
+import { Conversation } from "../../models/conversation.model.js";
 import { Message } from "../../models/message.model.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
+import { isSellbirdWriterEnabled } from "../../services/sellbird/sellbirdBridge.service.js";
 import { getOpenAiClient } from "./client.js";
 
 export const generateMessage = asyncHandler(async (req, res) => {
@@ -24,8 +25,9 @@ export const generateMessage = asyncHandler(async (req, res) => {
     const rawOrg = String(req.user.organization || "").trim();
     const cleanOrg = rawOrg.toLowerCase() === "independent" ? "" : rawOrg;
 
-    const formatInstructions =
-        'If you generate an email draft, start with the greeting "Hello {{recipientName}}," and conclude with the closing signature "Best regards,<br>{{senderName}}". NEVER place recipientName, full_name, or any recipient variable after "Best regards".';
+    const formatInstructions = isSellbirdWriterEnabled()
+        ? 'If you generate an email draft, keep it concise (35–60 words), plain text (no bullets, no exclamation marks, no AI cliches like "hope this finds you well"), start with "Hello {{recipientName}}," and conclude with "{{senderName}}" (never include "Best regards"). NEVER place recipientName, full_name, or any recipient variable in the closing signature.'
+        : 'If you generate an email draft, start with the greeting "Hello {{recipientName}}," and conclude with the closing signature "{{senderName}}" (never include "Best regards"). NEVER place recipientName, full_name, or any recipient variable in the closing signature.';
 
     const systemMessage = {
         role: "system",

@@ -1,8 +1,25 @@
-import test, { describe } from "node:test";
+import test, { describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createGoogleCalendarProvider, deterministicEventId, getCalendarProvider } from "../services/calendar/calendarProvider.service.js";
 import { extractMeetingSlotFromText, parseMeetingStart, tryAutoBookMeeting } from "../services/ase/meetingBooking.service.js";
 import { shouldApplyHandoffStatus, HANDOFF_STATUSES as H } from "../services/ase/handoffStatus.service.js";
+
+const ZOOM_ENV_KEYS = ["ZOOM_ACCOUNT_ID", "ZOOM_CLIENT_ID", "ZOOM_CLIENT_SECRET", "ZOOM_STATIC_MEETING_URL"];
+let savedZoomEnv = {};
+
+before(() => {
+    for (const key of ZOOM_ENV_KEYS) {
+        savedZoomEnv[key] = process.env[key];
+        delete process.env[key];
+    }
+});
+
+after(() => {
+    for (const key of ZOOM_ENV_KEYS) {
+        if (savedZoomEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedZoomEnv[key];
+    }
+});
 
 const auth = { getAccessToken: async () => ({ token: "test-token" }) };
 const json = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => (body ? JSON.stringify(body) : "") });
@@ -107,7 +124,7 @@ describe("meeting time and handoff status rules", () => {
     });
 
     test("extractMeetingSlotFromText parses tomorrow, weekday, and ISO meeting times", () => {
-        const now = new Date("2026-12-04T06:00:00.000Z"); // Friday 11:30 IST
+        const now = new Date("2026-12-04T06:00:00.000Z");
         const tomorrow = extractMeetingSlotFromText("Sure, let's meet tomorrow at 3:30 pm", "Asia/Kolkata", { now });
         assert.deepEqual(tomorrow, { preferredStart: "2026-12-05T15:30", timezone: "Asia/Kolkata" });
 

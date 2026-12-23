@@ -1,22 +1,59 @@
 const CITY_TIMEZONES = [
-    [/san francisco|los angeles|seattle|california|ca\b|pacific/i, "America/Los_Angeles"],
-    [/new york|boston|miami|atlanta|washington|ny\b|eastern/i, "America/New_York"],
-    [/chicago|dallas|houston|austin|texas|central/i, "America/Chicago"],
-    [/denver|phoenix|mountain/i, "America/Denver"],
-    [/london|manchester|uk\b|britain/i, "Europe/London"],
+    [/san francisco|los angeles|san diego|seattle|portland|california|washington|oregon|nevada|las vegas|\b(ca|wa|or|nv)\b|pacific/i, "America/Los_Angeles"],
+    [/new york|boston|miami|atlanta|philadelphia|charlotte|orlando|tampa|newark|virginia|florida|georgia|massachusetts|pennsylvania|\b(ny|nj|ma|pa|fl|ga|nc|va|ct|dc)\b|eastern/i, "America/New_York"],
+    [/chicago|dallas|houston|austin|san antonio|nashville|minneapolis|st\.?\s*louis|texas|illinois|minnesota|tennessee|wisconsin|\b(tx|il|mn|tn|wi|mo|la|ok)\b|central/i, "America/Chicago"],
+    [/denver|phoenix|salt lake|albuquerque|colorado|arizona|utah|\b(co|az|ut|nm)\b|mountain/i, "America/Denver"],
+    [/toronto|montreal|ottawa|ontario|quebec|\b(on|qc)\b/i, "America/Toronto"],
+    [/vancouver|british columbia|\bbc\b/i, "America/Vancouver"],
+    [/london|manchester|birmingham|edinburgh|glasgow|united kingdom|\b(uk|gb)\b|britain/i, "Europe/London"],
+    [/paris|berlin|munich|amsterdam|madrid|rome|zurich|france|germany|netherlands|spain|italy|switzerland/i, "Europe/Berlin"],
     [/dubai|abu dhabi|uae/i, "Asia/Dubai"],
     [/singapore/i, "Asia/Singapore"],
-    [/sydney|melbourne|australia/i, "Australia/Sydney"],
-    [/pune|mumbai|delhi|bengaluru|bangalore|hyderabad|chennai|kolkata|india|maharashtra|karnataka|ist/i, "Asia/Kolkata"],
+    [/tokyo|osaka|japan/i, "Asia/Tokyo"],
+    [/sydney|melbourne|brisbane|australia|\b(nsw|vic|qld|au|aus)\b/i, "Australia/Sydney"],
+    [/pune|mumbai|delhi|bengaluru|bangalore|hyderabad|chennai|kolkata|patna|mohali|chandigarh|noida|gurgaon|gurugram|jaipur|ahmedabad|surat|lucknow|indore|bhopal|kochi|coimbatore|nagpur|vadodara|india|maharashtra|karnataka|bihar|punjab|haryana|gujarat|rajasthan|telangana|kerala|tamil nadu|uttar pradesh|\b(ist|ind)\b/i, "Asia/Kolkata"],
+    [/\b(united states|usa|u\.s\.a\.|u\.s\.|us|america)\b/i, "America/New_York"],
+    [/\b(canada|ca|can)\b/i, "America/Toronto"],
 ];
+
+const PHONE_COUNTRY_TIMEZONES = {
+    US: "America/New_York",
+    CA: "America/Toronto",
+    GB: "Europe/London",
+    UK: "Europe/London",
+    IE: "Europe/London",
+    DE: "Europe/Berlin",
+    FR: "Europe/Berlin",
+    NL: "Europe/Berlin",
+    ES: "Europe/Berlin",
+    IT: "Europe/Berlin",
+    CH: "Europe/Berlin",
+    AE: "Asia/Dubai",
+    SG: "Asia/Singapore",
+    JP: "Asia/Tokyo",
+    AU: "Australia/Sydney",
+    IN: "Asia/Kolkata",
+};
 
 export function inferLeadTimezone(lead) {
     const explicit = lead?.metadata?.timezone || lead?.segment_attributes?.timezone || lead?.timezone;
     if (explicit && typeof explicit === "string") return explicit;
-    const blob = [lead?.location, lead?.city, lead?.state, lead?.country, lead?.company].filter(Boolean).join(" ");
+    const blob = [
+        lead?.location,
+        lead?.city,
+        lead?.state,
+        lead?.country,
+        lead?.segment_attributes?.city,
+        lead?.segment_attributes?.state,
+        lead?.segment_attributes?.location,
+        lead?.segment_attributes?.country,
+        lead?.company,
+    ].filter(Boolean).join(" ");
     for (const [pattern, tz] of CITY_TIMEZONES) {
         if (pattern.test(blob)) return tz;
     }
+    const iso = String(lead?.phone_country || lead?.country || lead?.segment_attributes?.country || "").trim().toUpperCase();
+    if (PHONE_COUNTRY_TIMEZONES[iso]) return PHONE_COUNTRY_TIMEZONES[iso];
     return "Asia/Kolkata";
 }
 
@@ -38,7 +75,7 @@ export function getCurrentHourInTimezone(timezone = "Asia/Kolkata") {
     }
 }
 
-const DEFAULT_ALLOWED_DAYS = [1, 2, 3, 4, 5]; // Mon-Fri (industry B2B default; skips Sat=6, Sun=0)
+const DEFAULT_ALLOWED_DAYS = [1, 2, 3, 4, 5];
 const WEEKDAY_MAP = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
 
 function resolveAllowedDays(options = {}, startHour = 9, endHour = 20) {

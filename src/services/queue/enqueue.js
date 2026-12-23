@@ -1,4 +1,4 @@
-import { addQueueJob, getQueue } from "./queue.registry.js";
+import { addQueueJob, getQueue, removeQueueJob } from "./queue.registry.js";
 import { JOB_NAMES, QUEUE_NAMES } from "./queue.constants.js";
 import { LeadImportJob } from "../../models/lead-import-job.model.js";
 import { shouldEnqueueToRedis } from "../../config/redis.js";
@@ -79,6 +79,21 @@ export async function enqueueFollowUpTaskJob(task) {
         { taskId: Number(task.id), organizationId: orgId, leadId: Number(task.lead_id || 0) },
         { jobId: `followup:${orgId}:${task.id}` }
     );
+}
+
+export async function removeFollowUpTaskJobs(orgId, taskIds = []) {
+    if (!Array.isArray(taskIds) || taskIds.length === 0) return 0;
+    if (!shouldEnqueueToRedis() || !getQueue(QUEUE_NAMES.FOLLOW_UP)) return 0;
+    const cleanOrgId = Number(orgId || 1);
+    let removed = 0;
+    await Promise.all(
+        taskIds.map(async (taskId) => {
+            if (!taskId) return;
+            const ok = await removeQueueJob(QUEUE_NAMES.FOLLOW_UP, `followup:${cleanOrgId}:${Number(taskId)}`);
+            if (ok) removed += 1;
+        })
+    );
+    return removed;
 }
 
 export async function enqueueAseActionJob(payload, options = {}) {

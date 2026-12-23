@@ -4,7 +4,7 @@ import { authenticate, requireAseAdmin, requireAseRole } from "../middleware/aut
 import { authenticateLeadApi } from "../middleware/leadApiKey.middleware.js";
 import { ingestLeadsFromApi } from "../controllers/Lead/api-intake.controller.js";
 import { getImportJob, importCsv, listImportJobs, previewCsv } from "../controllers/Lead/csv-import.controller.js";
-import { deleteLead, getLead, leadStats, listLeads, updateLead, getApiCaptureConfig, rotateApiCaptureKey, executeLeadAction, listTeamReps, draftLeadEmail, saveLeadEmailDraft, approveAndSendLeadEmail } from "../controllers/Lead/manage.controller.js";
+import { deleteLead, getLead, leadStats, getLeadEmailPerformance, listLeads, updateLead, getApiCaptureConfig, rotateApiCaptureKey, executeLeadAction, listTeamReps, draftLeadEmail, saveLeadEmailDraft, approveAndSendLeadEmail } from "../controllers/Lead/manage.controller.js";
 import { exportAseReportsCsv, getAseReports, getComplianceLog, listSegments } from "../controllers/Lead/reports.controller.js";
 import { getLeadDecision, getLeadConversionPrediction, getBrainStatus, updateBrainMode, getBrainEvaluation, getOperatingModeStatus, updateOperatingMode } from "../controllers/Lead/brain.controller.js";
 import { getLeadClickToCall, startLeadClickToCall } from "../controllers/Ase/clickToCall.controller.js";
@@ -49,6 +49,7 @@ router.post("/operating-mode", authenticate, requireAseAdmin, updateOperatingMod
 router.get("/", authenticate, requireAseRole, listLeads);
 router.get("/team-reps", authenticate, requireAseRole, listTeamReps);
 router.get("/stats", authenticate, requireAseRole, leadStats);
+router.get("/email-performance", authenticate, requireAseRole, getLeadEmailPerformance);
 router.get("/reports", authenticate, requireAseRole, getAseReports);
 router.get("/reports.csv", authenticate, requireAseRole, exportAseReportsCsv);
 router.get("/reports/compliance", authenticate, requireAseAdmin, getComplianceLog);

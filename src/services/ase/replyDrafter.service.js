@@ -1,8 +1,9 @@
 import { query } from "../../config/db.js";
 import { env } from "../../config/env.js";
 import { createChatCompletion } from "../../controllers/OpenAI/client.js";
+import { handleReplyViaSellbird, isSellbirdEnabled, isSellbirdFallbackToNovaEnabled } from "../sellbird/sellbirdBridge.service.js";
 import { REPLY_INTENTS, REPLY_ROUTES } from "../../schema/inbound-email.schema.js";
-import { formatFirstName } from "../../utils/outreachEmail.js";
+import { formatFirstName, stripSignoff } from "../../utils/outreachEmail.js";
 import { isGroundedResearch } from "./companyResearch.service.js";
 import { findConversationClaims } from "./emailQuality.service.js";
 import { REVIEW_FLAGS } from "./replyIntent.service.js";
@@ -189,7 +190,18 @@ export function guardReplyDraft({ subject = "", text = "" } = {}, context = {}) 
 function signature(seller) {
     const name = seller?.senderName || env.novaSenderName || "NOVA AI";
     const brand = seller?.brandName && seller.brandName.toLowerCase() !== name.toLowerCase() ? `\n${seller.brandName}` : "";
-    return `Best regards,\n${name}${brand}`;
+    return `${name}${brand}`;
+}
+
+function attachCleanSignature(rawBody, seller) {
+    const sig = signature(seller);
+    let body = stripSignoff(String(rawBody || "").replace(/\s*Best regards[\s\S]*$/i, "")).trim();
+    if (sig) {
+        const escaped = sig.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        body = body.replace(new RegExp(`\\n+[ \\t]*${escaped}[ \\t]*$`, "i"), "").trim();
+        return `${body}\n\n${sig}`;
+    }
+    return body;
 }
 
 export function templateReply({ intent, firstName, seller }) {
@@ -285,11 +297,29 @@ ${String(inbound.body_text || "").slice(0, 3000)}
 INTENT: ${intent}
 TASK: ${intentInstruction(intent, seller)}
 
-Rules: under 120 words; plain text; greet "Hi ${formatFirstName(lead.first_name || String(lead.name || "").split(" ")[0])},"; no placeholders; never invent pricing, features, integrations, customers, statistics, guarantees, discounts or deadlines; never claim a call or meeting happened or is booked; do not reference anything not in CONVERSATION HISTORY; end with "${signature(seller).replace(/\n/g, "\\n")}".
+Rules: under 120 words; plain text; greet "Hi ${formatFirstName(lead.first_name || String(lead.name || "").split(" ")[0])},"; no placeholders; never invent pricing, features, integrations, customers, statistics, guarantees, discounts or deadlines; never claim a call or meeting happened or is booked; do not reference anything not in CONVERSATION HISTORY; never write "Best regards" or any sign-off phrase; end with "${signature(seller).replace(/\n/g, "\\n")}".
 Return JSON: {"text": "...", "needsHumanInput": ["..."], "usedFacts": ["..."]}`;
 }
 
-export async function generateReplyDraft({ lead, inbound, classification, seller, research, history, client = null }) {
+function formatMeetingSlotLabel(iso, timezone = "Asia/Kolkata") {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    try {
+        return new Intl.DateTimeFormat("en-IN", {
+            timeZone: timezone || "Asia/Kolkata",
+            weekday: "short",
+            day: "numeric",
+            month: "short",
+            hour: "numeric",
+            minute: "2-digit",
+        }).format(d);
+    } catch {
+        return d.toISOString();
+    }
+}
+
+export async function generateReplyDraft({ lead, inbound, classification, meeting = null, seller, research, history, client = null }) {
     const intent = classification.intent;
     const flags = classification.reviewFlags || [];
     const subject = replySubject(inbound.subject);
@@ -320,7 +350,81 @@ export async function generateReplyDraft({ lead, inbound, classification, seller
     let usedFacts = [];
     let method = "template";
 
-    if (client) {
+    const meetingStatus = String(meeting?.status || "").toUpperCase();
+    const meetingErr = String(meeting?.last_error || "");
+    if (meeting && meetingStatus === "BOOKING_FAILED" && /REP_UNAVAILABLE|busy/i.test(meetingErr)) {
+        const slotLabel = formatMeetingSlotLabel(meeting.preferred_start || meeting.start_at, meeting.timezone || "Asia/Kolkata");
+        const greeting = `Hi ${formatFirstName(firstName)},`;
+        const line = slotLabel
+            ? `Thanks for getting back to us! Unfortunately, ${slotLabel} (${meeting.timezone || "Asia/Kolkata"}) is already booked on our calendar.`
+            : "Thanks for getting back to us! Unfortunately, the time you requested is already booked on our calendar.";
+        const ask = "Could you please share another day or two time slots that work for you? I'll send over the calendar invite right away.";
+        text = attachCleanSignature(`${greeting}\n\n${line}\n\n${ask}`, seller);
+        method = "calendar_conflict";
+        const guardIssues = guardReplyDraft({ subject, text }, context).filter((code) => code !== "UNSUPPORTED_NUMBER");
+        return {
+            subject,
+            text,
+            html: textToHtml(text),
+            method,
+            needsHumanInput,
+            guardIssues,
+            grounding: { ...grounding, meetingStatus, usedFacts },
+        };
+    }
+
+    if (meeting && (meetingStatus === "MEETING_BOOKED" || meetingStatus === "BOOKED")) {
+        const slotLabel = formatMeetingSlotLabel(meeting.start_at || meeting.preferred_start, meeting.timezone || "Asia/Kolkata");
+        const joinLink = meeting.confirmation?.meetLink || meeting.calendar_event_link || "";
+        const greeting = `Hi ${formatFirstName(firstName)},`;
+        const line = slotLabel
+            ? `Your meeting is confirmed for ${slotLabel} (${meeting.timezone || "Asia/Kolkata"}).`
+            : "Your meeting is confirmed on our calendar.";
+        const linkLabel = /zoom\.us/i.test(joinLink) ? "Join Zoom Meeting" : "Join link";
+        const linkLine = joinLink ? `\n\n${linkLabel}: ${joinLink}` : "";
+        text = attachCleanSignature(`${greeting}\n\n${line} A calendar invite has been sent to your email.${linkLine}`, seller);
+        method = "calendar_booked";
+        return {
+            subject,
+            text,
+            html: textToHtml(text),
+            method,
+            needsHumanInput,
+            guardIssues: [],
+            grounding: { ...grounding, meetingStatus, usedFacts },
+        };
+    }
+
+    if (client && isSellbirdEnabled()) {
+        try {
+            const handled = await handleReplyViaSellbird({
+                subject: inbound.subject || "",
+                body: inbound.body_text || "",
+                lead: {
+                    id: lead.id || null,
+                    first_name: firstName || "",
+                    company: lead.company || research?.company || "",
+                    email: lead.email || "",
+                },
+                history: (history || []).map((h) => ({
+                    direction: h.direction,
+                    subject: h.subject,
+                    text: h.text,
+                    at: h.at,
+                })),
+                seller: seller || {},
+                stage: String(intent || "engaged").toLowerCase(),
+            });
+            if (handled?.ok && handled.should_reply && handled.reply_body) {
+                text = attachCleanSignature(handled.reply_body, seller);
+                method = "sellbird_handler";
+            }
+        } catch {
+            text = "";
+        }
+    }
+
+    if (!text && client && (!isSellbirdEnabled() || isSellbirdFallbackToNovaEnabled())) {
         try {
             const response = await createChatCompletion(client, {
                 model: process.env.ASE_REPLY_MODEL || undefined,
@@ -338,7 +442,7 @@ export async function generateReplyDraft({ lead, inbound, classification, seller
             });
             const parsed = JSON.parse(response.choices?.[0]?.message?.content || "{}");
             if (typeof parsed.text === "string" && parsed.text.trim()) {
-                text = parsed.text.trim();
+                text = attachCleanSignature(parsed.text, seller);
                 needsHumanInput = Array.isArray(parsed.needsHumanInput) ? parsed.needsHumanInput.map(String).slice(0, 6) : [];
                 usedFacts = Array.isArray(parsed.usedFacts) ? parsed.usedFacts.map(String).slice(0, 10) : [];
                 method = "model";

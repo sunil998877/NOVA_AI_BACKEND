@@ -54,7 +54,7 @@ export const previewCampaign = asyncHandler(async (req, res) => {
     try {
         rendered = renderCampaignEmail({
             subject: campaign.subject || `Campaign: ${campaign.title}`,
-            body: campaign.body || `Hello {{recipientName}},\n\nThis is your preview for **${campaign.title}**.\n\nBest regards,<br>{{senderName}}`,
+            body: campaign.body || `Hello {{recipientName}},\n\nThis is your preview for **${campaign.title}**.\n\n{{senderName}}`,
             recipient: {
                 ...firstRecipient,
                 recipientName: firstRecipient.full_name || "Valued Recipient",

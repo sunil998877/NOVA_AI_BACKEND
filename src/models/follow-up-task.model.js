@@ -1,5 +1,6 @@
 import { execute, query } from "../config/db.js";
 import { followUpTaskSchema } from "../schema/follow-up.schema.js";
+import { removeFollowUpTaskJobs } from "../services/queue/enqueue.js";
 import { mapRow } from "./mapRow.js";
 
 const { table, columns } = followUpTaskSchema;
@@ -72,11 +73,76 @@ export const FollowUpTask = {
 
     async claimForProcessing(id, orgId = 1) {
         const result = await execute(
-            `UPDATE ${table} SET status = 'PROCESSING'
-             WHERE id = ? AND organization_id = ? AND status = 'SCHEDULED'`,
+            `UPDATE ${table} t
+             LEFT JOIN follow_up_automation_settings a ON a.organization_id = t.organization_id
+             LEFT JOIN follow_up_sequences s ON s.id = t.sequence_id AND s.organization_id = t.organization_id
+             SET t.status = 'PROCESSING'
+             WHERE t.id = ?
+               AND t.organization_id = ?
+               AND t.status = 'SCHEDULED'
+               AND (a.id IS NULL OR a.status = 'active')
+               AND (s.id IS NULL OR s.is_active = 1)`,
             [Number(id), Number(orgId)]
         );
         return result.affectedRows > 0;
+    },
+
+    async releaseProcessingToScheduled(id, orgId = 1) {
+        const result = await execute(
+            `UPDATE ${table}
+             SET status = 'SCHEDULED'
+             WHERE id = ? AND organization_id = ? AND status = 'PROCESSING' AND sent_at IS NULL`,
+            [Number(id), Number(orgId)]
+        );
+        return result.affectedRows > 0;
+    },
+
+    async deferInFlightForPause({ orgId = 1, sequenceId = null } = {}) {
+        const cleanOrgId = Number(orgId || 1);
+        const where = ["organization_id = ?", "sent_at IS NULL", "status IN ('SCHEDULED', 'PROCESSING')"];
+        const params = [cleanOrgId];
+        if (sequenceId !== null && sequenceId !== undefined) {
+            where.push("sequence_id = ?");
+            params.push(Number(sequenceId));
+        }
+        const rows = await query(`SELECT id, status FROM ${table} WHERE ${where.join(" AND ")}`, params).catch(() => []);
+        const processingIds = rows.filter((r) => r.status === "PROCESSING").map((r) => Number(r.id));
+        if (processingIds.length > 0) {
+            const updWhere = ["organization_id = ?", "status = 'PROCESSING'", "sent_at IS NULL"];
+            const updParams = [cleanOrgId];
+            if (sequenceId !== null && sequenceId !== undefined) {
+                updWhere.push("sequence_id = ?");
+                updParams.push(Number(sequenceId));
+            }
+            await execute(`UPDATE ${table} SET status = 'SCHEDULED' WHERE ${updWhere.join(" AND ")}`, updParams);
+        }
+        const allPendingIds = rows.map((r) => Number(r.id));
+        if (allPendingIds.length > 0) {
+            await removeFollowUpTaskJobs(cleanOrgId, allPendingIds).catch(() => 0);
+        }
+        return allPendingIds;
+    },
+
+    async cancelPendingForLead(leadId, reason = "Lead marked DNC", orgId = 1) {
+        const cleanLeadId = Number(leadId);
+        const cleanOrgId = Number(orgId || 1);
+        if (!cleanLeadId) return [];
+        const rows = await query(
+            `SELECT id FROM ${table}
+             WHERE lead_id = ? AND organization_id = ? AND status IN ('SCHEDULED', 'PROCESSING') AND sent_at IS NULL`,
+            [cleanLeadId, cleanOrgId]
+        ).catch(() => []);
+        const taskIds = rows.map((r) => Number(r.id));
+        await execute(
+            `UPDATE ${table}
+             SET status = 'CANCELLED', last_error = ?
+             WHERE lead_id = ? AND organization_id = ? AND status IN ('SCHEDULED', 'PROCESSING') AND sent_at IS NULL`,
+            [reason, cleanLeadId, cleanOrgId]
+        );
+        if (taskIds.length > 0) {
+            await removeFollowUpTaskJobs(cleanOrgId, taskIds).catch(() => 0);
+        }
+        return taskIds;
     },
 
     async create(data) {
@@ -167,11 +233,23 @@ export const FollowUpTask = {
     },
 
     async cancelRemaining(enrollmentId, reason = "Cancelled", newStatus = "CANCELLED", orgId = 1) {
+        const cleanOrgId = Number(orgId || 1);
+        const cleanEnrollmentId = Number(enrollmentId);
+        const rows = await query(
+            `SELECT id FROM ${table}
+             WHERE enrollment_id = ? AND organization_id = ? AND status IN ('SCHEDULED', 'PROCESSING') AND sent_at IS NULL`,
+            [cleanEnrollmentId, cleanOrgId]
+        ).catch(() => []);
         await execute(
             `UPDATE ${table} SET status = ?, last_error = ?
-             WHERE enrollment_id = ? AND organization_id = ? AND status IN ('SCHEDULED', 'PROCESSING')`,
-            [newStatus, reason, Number(enrollmentId), Number(orgId)]
+             WHERE enrollment_id = ? AND organization_id = ? AND status IN ('SCHEDULED', 'PROCESSING') AND sent_at IS NULL`,
+            [newStatus, reason, cleanEnrollmentId, cleanOrgId]
         );
+        const taskIds = rows.map((r) => Number(r.id));
+        if (taskIds.length > 0) {
+            await removeFollowUpTaskJobs(cleanOrgId, taskIds).catch(() => 0);
+        }
+        return taskIds;
     },
 
     async blockRemainingForReply(enrollmentId, reason = "Prospect replied to outreach", orgId = 1) {

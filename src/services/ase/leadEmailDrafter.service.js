@@ -7,6 +7,7 @@ import { tryPlaybookEmail, EMAIL_TYPES } from "./salesPlaybook.service.js";
 import {
     draftedEventPayload,
     generateSalesEmail,
+    hasFirstOutreachBeenSent,
     readLeadMetadata,
     toStoredOutreachEmail,
 } from "./emailEngine/salesEmailEngine.service.js";
@@ -50,7 +51,7 @@ async function logDrafted(lead, drafted, { orgId, userId = null, company = null 
     }).catch((err) => console.warn(`[EmailEngine] could not log EMAIL_DRAFTED for lead ${lead.id}: ${err.message}`));
 }
 
-export async function draftAndStoreLeadEmail(lead, { userId = null, ...options } = {}) {
+export async function draftAndStoreLeadEmail(lead, { userId = null, preserveSentGuard = false, ...options } = {}) {
     const orgId = Number(lead.organization_id || 1);
     const existing = readLeadMetadata(lead);
     const drafted = await draftCompanyPersonalizedEmail(lead, options);
@@ -67,6 +68,17 @@ export async function draftAndStoreLeadEmail(lead, { userId = null, ...options }
         }).catch(() => {});
         return { drafted, lead, email: null };
     }
+    if (preserveSentGuard && lead?.id) {
+        const latestLead = await Lead.findById(lead.id, orgId).catch(() => null);
+        const latestMeta = latestLead ? readLeadMetadata(latestLead) : existing;
+        if (hasFirstOutreachBeenSent(latestLead || lead, latestMeta)) {
+            return {
+                drafted,
+                lead: latestLead || lead,
+                email: latestMeta.outreach_email || null,
+            };
+        }
+    }
     const outreachEmail = toStoredOutreachEmail(drafted, { previous: existing.outreach_email });
     const research = drafted.research || existing.company_research || null;
     const metadata = {
@@ -81,10 +93,13 @@ export async function draftAndStoreLeadEmail(lead, { userId = null, ...options }
     return { drafted, lead: updated || { ...lead, metadata }, email: outreachEmail };
 }
 
-export async function storeOutreachDraft(lead, research = null) {
+export async function storeOutreachDraft(lead, research = null, options = {}) {
     if (!lead?.id) return null;
     const orgId = Number(lead.organization_id || 1);
     const existing = readLeadMetadata(lead);
+    if (!options.allowFollowUpDraft && hasFirstOutreachBeenSent(lead, existing)) {
+        return existing.outreach_email || null;
+    }
     if (existing.outreach_email?.subject && (existing.outreach_email?.text || existing.outreach_email?.html) && !existing.outreach_email.sent_at) {
         const senderName = env.novaSenderName || "NOVA AI";
         const cleaned = sanitizeOutreachEmail(existing.outreach_email, senderName);
@@ -98,20 +113,28 @@ export async function storeOutreachDraft(lead, research = null) {
         }
         return { ...existing.outreach_email, ...(existing.outreach_email.generation_version ? {} : cleaned) };
     }
-    const { email } = await draftAndStoreLeadEmail({
-        ...lead,
-        metadata: { ...existing, company_research: research || existing.company_research || null },
-    });
+    const { email } = await draftAndStoreLeadEmail(
+        {
+            ...lead,
+            metadata: { ...existing, company_research: research || existing.company_research || null },
+        },
+        { preserveSentGuard: !options.allowFollowUpDraft }
+    );
     return email;
 }
 
-export async function prepareCompanyOutreach(lead) {
+export async function prepareCompanyOutreach(lead, options = {}) {
     if (!lead?.id || !lead.email) return null;
     const existing = readLeadMetadata(lead);
+    if (!options.allowFollowUpDraft && hasFirstOutreachBeenSent(lead, existing)) {
+        return { lead, research: existing.company_research || null, email: existing.outreach_email || null };
+    }
     if (existing.outreach_email?.subject && existing.company_research?.summary && !existing.outreach_email.sent_at) {
         return { lead, research: existing.company_research, email: existing.outreach_email };
     }
-    const { drafted, lead: updated, email } = await draftAndStoreLeadEmail(lead);
+    const { drafted, lead: updated, email } = await draftAndStoreLeadEmail(lead, {
+        preserveSentGuard: !options.allowFollowUpDraft,
+    });
     if (!email) return null;
     if (drafted.research) {
         await LeadEvent.create({

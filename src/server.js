@@ -13,8 +13,11 @@ import { app } from "./app.js";
 import { initSocketServer } from "./socket/socketServer.js";
 import { aseScheduler } from "./services/ase/scheduler.service.js";
 import { ensureMlService, stopMlService } from "./services/ase/brain/mlServiceProcess.js";
+import { ensureProspectingService, stopProspectingService } from "./services/prospecting/prospectingServiceProcess.js";
+import { ensureSellbirdService, stopSellbirdService } from "./services/sellbird/sellbirdServiceProcess.js";
 import { emailReplyListener } from "./services/ase/emailReplyListener.service.js";
 import { followUpScheduler } from "./services/followup/followUpScheduler.service.js";
+import { autoProspectingScheduler } from "./services/prospecting/autoProspectingScheduler.js";
 import { getRedis, isRedisConfigured, shouldRunQueueWorkers } from "./config/redis.js";
 import { startQueueWorkers, stopQueueWorkers } from "./workers/queue.worker.js";
 import { closeQueues } from "./services/queue/queue.registry.js";
@@ -45,10 +48,15 @@ const startServer = () => {
     });
 
     const mlReady = ensureMlService();
+    const prospectingReady = ensureProspectingService();
+    const sellbirdReady = ensureSellbirdService();
     const shutdown = async () => {
         stopMlService();
+        stopProspectingService();
+        stopSellbirdService();
         emailReplyListener.stop();
         followUpScheduler.stop();
+        autoProspectingScheduler.stop();
         await jobQueue.close().catch(() => { });
         await stopQueueWorkers().catch(() => { });
         await closeQueues().catch(() => { });
@@ -70,9 +78,12 @@ const startServer = () => {
                 getRedis();
             }
             await mlReady;
+            await prospectingReady.catch(() => { });
+            await sellbirdReady.catch(() => { });
             aseScheduler.start();
             emailReplyListener.start();
             followUpScheduler.start();
+            autoProspectingScheduler.start();
             if (shouldRunQueueWorkers()) {
                 startQueueWorkers();
             }

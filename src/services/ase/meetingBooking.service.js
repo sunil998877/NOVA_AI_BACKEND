@@ -376,6 +376,7 @@ export async function bookMeeting(orgId, meetingId, { actorUserId = null, provid
             calendarEventId: event.eventId,
             iCalUID: event.iCalUID || null,
             htmlLink: event.htmlLink || null,
+            meetLink: event.meetLink || null,
             status: event.status,
             start: start.toISOString(),
             end: end.toISOString(),

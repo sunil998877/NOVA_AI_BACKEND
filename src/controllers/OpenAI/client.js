@@ -1,9 +1,11 @@
 import OpenAI from "openai";
 import { env } from "../../config/env.js";
+import { createSellbirdOpenAiAdapter, isSellbirdAiEnabled } from "../../services/sellbird/sellbirdBridge.service.js";
 
 let client;
+let sellbirdAdapter;
 
-export const getOpenAiClient = () => {
+export const getNativeOpenAiClient = () => {
     if (!env.openaiApiKey) return null;
     client ||= new OpenAI({
         apiKey: env.openaiApiKey,
@@ -11,6 +13,15 @@ export const getOpenAiClient = () => {
         maxRetries: 2,
     });
     return client;
+};
+
+export const getOpenAiClient = () => {
+    const nativeClient = getNativeOpenAiClient();
+    if (isSellbirdAiEnabled()) {
+        sellbirdAdapter ||= createSellbirdOpenAiAdapter(nativeClient);
+        return sellbirdAdapter;
+    }
+    return nativeClient;
 };
 
 export function isReasoningModel(model) {

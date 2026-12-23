@@ -1,5 +1,6 @@
 import { OPERATING_MODES, normalizeOperatingMode } from "./operatingMode.constants.js";
 import { runEmailComplianceGate } from "./emailComplianceGate.service.js";
+import { evaluateSellbirdGateLocal, isSellbirdGateEnabled } from "../sellbird/sellbirdBridge.service.js";
 import {
     CONTENT_RISK_PATTERNS,
     EMAIL_APPROVAL_DECISIONS,
@@ -206,6 +207,34 @@ export async function evaluateOutboundEmailApproval({
             requiresHuman: false,
             blocked: true,
         };
+    }
+
+    if (isSellbirdGateEnabled()) {
+        const leadEmail = String(lead?.email || "");
+        const recipientDomain = leadEmail.includes("@") ? leadEmail.split("@")[1] : "";
+        const sellbirdGate = evaluateSellbirdGateLocal({
+            subject: draft?.subject || "",
+            body: draft?.text || draft?.body || "",
+            senderDomain: context?.senderDomain || "",
+            companyDomain: context?.companyDomain || recipientDomain,
+            recipientDomain,
+            bookingUrl: context?.bookingUrl || "",
+            allowedDomains: Array.isArray(context?.allowedDomains) ? context.allowedDomains : [],
+            allowedPhones: Array.isArray(context?.allowedPhones) ? context.allowedPhones : [],
+        });
+        if (sellbirdGate.held) {
+            return {
+                ...base,
+                decision: EMAIL_RISK_DECISIONS.HUMAN_REVIEW,
+                approvalStatus: EMAIL_APPROVAL_DECISIONS.PENDING_REVIEW,
+                source: EMAIL_APPROVAL_SOURCES.POLICY,
+                label: "HELD",
+                reason: `Sellbird hold: ${sellbirdGate.heldReasons.join(", ")}`,
+                canAutoSend: false,
+                requiresHuman: true,
+                blocked: false,
+            };
+        }
     }
 
     const duplicate = asList(draft?.validation_warnings).includes("DUPLICATE_EMAIL");

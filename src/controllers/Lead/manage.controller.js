@@ -263,9 +263,12 @@ export const updateLead = asyncHandler(async (req, res) => {
 
 export const leadStats = asyncHandler(async (req, res) => {
     const orgId = Number(req.user.organization_id || 1);
-    const byStatus = await Lead.countByStatus(orgId);
-    const bySource = await Lead.countBySource(orgId);
-    const callbackStats = await Callback.countStats(orgId);
+    const [byStatus, bySource, callbackStats, emailStats] = await Promise.all([
+        Lead.countByStatus(orgId),
+        Lead.countBySource(orgId),
+        Callback.countStats(orgId),
+        Lead.countEmailOpens(orgId),
+    ]);
     const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
 
     return res.status(200).json({
@@ -274,8 +277,16 @@ export const leadStats = asyncHandler(async (req, res) => {
             byStatus,
             bySource,
             callbacks: callbackStats,
+            email: emailStats,
         },
     });
+});
+
+export const getLeadEmailPerformance = asyncHandler(async (req, res) => {
+    const orgId = Number(req.user.organization_id || 1);
+    const days = Number(req.query.days || 7);
+    const data = await Lead.getEmailPerformance(orgId, days);
+    return res.status(200).json({ data });
 });
 
 export const deleteLead = asyncHandler(async (req, res) => {
@@ -286,11 +297,8 @@ export const deleteLead = asyncHandler(async (req, res) => {
 });
 
 export const getApiCaptureConfig = asyncHandler(async (req, res) => {
-    const credential = await describeLeadApiKey();
-    const organizationId = Number(req.user.organization_id || credential.organizationId || 1);
-    if (credential.organizationId !== organizationId) {
-        return res.status(403).json({ error: "Lead API credentials belong to a different organization" });
-    }
+    const organizationId = Number(req.user.organization_id || 1);
+    const credential = await describeLeadApiKey(organizationId);
     return res.status(200).json({
         data: {
             apiKey: credential.apiKey,
@@ -312,12 +320,11 @@ export const getApiCaptureConfig = asyncHandler(async (req, res) => {
 });
 
 export const rotateApiCaptureKey = asyncHandler(async (req, res) => {
-    const credential = await describeLeadApiKey();
     const organizationId = Number(req.user.organization_id || 0);
-    if (!organizationId || credential.organizationId !== organizationId) {
-        return res.status(403).json({ error: "Only the API key organization can rotate this key" });
+    if (!organizationId) {
+        return res.status(403).json({ error: "Only an organization member can rotate this key" });
     }
-    const rotated = await rotateLeadApiKey();
+    const rotated = await rotateLeadApiKey(organizationId);
     return res.status(200).json({
         data: {
             apiKey: rotated.apiKey,
@@ -454,7 +461,9 @@ export const saveLeadEmailDraft = asyncHandler(async (req, res) => {
     if (subject.length > 200 || text.length > 8000) return res.status(400).json({ error: "Email is too long" });
 
     const existing = lead.metadata || {};
-    const rescored = await rescoreEditedEmail(lead, { subject, text });
+    const rescored = await rescoreEditedEmail(lead, { subject, text }, {
+        preserveSellbirdFormat: existing.outreach_email?.generator === "sellbird_claude",
+    });
     if (rescored.blocked) {
         return res.status(409).json({ error: rescored.block_message, data: { blocked: true, reason: rescored.block_reason } });
     }
@@ -512,7 +521,10 @@ export const approveAndSendLeadEmail = asyncHandler(async (req, res) => {
     if (!email?.subject || !email?.text) return res.status(400).json({ error: "No email draft to approve" });
     if (email.sent_at) return res.status(409).json({ error: "This draft was already sent. Regenerate to write the next email." });
 
-    const recheck = await rescoreEditedEmail(lead, { subject: email.subject, text: email.text }, { skipModelScoring: true });
+    const recheck = await rescoreEditedEmail(lead, { subject: email.subject, text: email.text }, {
+        skipModelScoring: true,
+        preserveSellbirdFormat: email.generator === "sellbird_claude",
+    });
     if (recheck.blocked) {
         return res.status(409).json({ error: recheck.block_message, data: { blocked: true, reason: recheck.block_reason } });
     }

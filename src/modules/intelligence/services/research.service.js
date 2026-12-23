@@ -10,8 +10,12 @@ import { searchCompanyEvents } from "../providers/webSearch.provider.js";
 import { tavilyProvider } from "../providers/tavily.provider.js";
 import { tavilyResearchService } from "./tavilyResearch.service.js";
 import { extractVerifiedFacts } from "./extraction.service.js";
+import { isSellbirdAiEnabled, isSellbirdResearchEnabled, researchViaSellbird, scoutScoreViaSellbird } from "../../../services/sellbird/sellbirdBridge.service.js";
 
 function getResearchOpenAiClient() {
+    if (isSellbirdAiEnabled()) {
+        return getOpenAiClient();
+    }
     const apiKey = String(env.openaiApiKey || "").trim();
     if (!apiKey) return null;
     return getOpenAiClient() || new OpenAI({
@@ -531,6 +535,35 @@ async function researchGrounded(context) {
 }
 
 async function researchUncached(context) {
+    if (isSellbirdResearchEnabled() && (context.effectiveDomain || context.effectiveCompany)) {
+        const sellbirdProfile = await researchViaSellbird({
+            companyName: context.effectiveCompany || "",
+            domain: context.effectiveDomain || "",
+            website: context.effectiveDomain || "",
+        });
+        if (sellbirdProfile && isUsableResearchProfile(sellbirdProfile)) {
+            if (!context.effectiveDomain && sellbirdProfile.domain) {
+                context.effectiveDomain = sellbirdProfile.domain;
+            }
+            const scoutEval = await scoutScoreViaSellbird({
+                company: {
+                    name: context.effectiveCompany || sellbirdProfile.company || "",
+                    domain: sellbirdProfile.domain || context.effectiveDomain || "",
+                    website: sellbirdProfile.website || context.effectiveDomain || "",
+                },
+                signals: Array.isArray(sellbirdProfile.signals) ? sellbirdProfile.signals : [],
+                use_ai: false,
+            }).catch(() => null);
+            if (scoutEval?.ok) {
+                sellbirdProfile.sellbirdScout = {
+                    score: scoutEval.score,
+                    angle: scoutEval.angle || "",
+                    reasons: scoutEval.reasons || [],
+                };
+            }
+            return sellbirdProfile;
+        }
+    }
     if (tavilyProvider.isTavilyConfigured() && context.effectiveCompany && context.effectiveCompany !== "Unknown organization") {
         try {
             const tavilyResult = await tavilyResearchService.runTavilyCompanyResearch({

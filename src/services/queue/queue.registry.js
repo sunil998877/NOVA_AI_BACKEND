@@ -59,6 +59,23 @@ export async function addQueueJob(name, jobName, data, options = {}) {
     }
 }
 
+export async function removeQueueJob(name, rawId) {
+    const queue = getQueue(name);
+    if (!queue) return false;
+    const jobId = toQueueJobId(rawId);
+    if (!jobId) return false;
+    try {
+        const job = await queue.getJob(jobId);
+        if (!job) return false;
+        const state = await job.getState().catch(() => "");
+        if (state === "active") return false;
+        await job.remove();
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 export function createQueueWorker(name, processor) {
     const connection = workerConn();
     if (!connection) return null;

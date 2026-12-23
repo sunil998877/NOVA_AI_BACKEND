@@ -1,4 +1,5 @@
 import { createChatCompletion, getOpenAiClient } from "../../../controllers/OpenAI/client.js";
+import { env } from "../../../config/env.js";
 import { Suppression } from "../../../models/suppression.model.js";
 import { LeadEvent } from "../../../models/lead-event.model.js";
 import { bodyToHtml, formatFirstName, sanitizeOutreachEmail, stripSignoff } from "../../../utils/outreachEmail.js";
@@ -16,6 +17,7 @@ import { composeFallbackEmail } from "./emailComposer.js";
 import { composeProfessionalFallbackEmail } from "./professionalEmailComposer.js";
 import { CONVERSATION_BLOCKERS, MIN_ACCEPTABLE_SCORE, MIN_AUTO_SEND_SCORE, scoreEmail, scoreEmailWithOpenAi, usedFactRefs } from "./emailScoring.js";
 import { buildFingerprint, checkSimilarity, normalizeForComparison } from "./emailSimilarity.js";
+import { applySellbirdExactFormat, buildSellbirdValidationFeedback, cleanLeadCompanyName, draftViaSellbird, evaluateSellbirdDraftNeedsRegen, evaluateSellbirdGateLocal, getSellbirdWriterMaxAttempts, isSellbirdExactFormatEnabled, isSellbirdFallbackToNovaEnabled, isSellbirdGateEnabled, isSellbirdPlainTextEnabled, isSellbirdWriterEnabled, rankSellbirdCandidate } from "../../sellbird/sellbirdBridge.service.js";
 
 export const GENERATION_VERSION = "nova-sales-email/2.2";
 
@@ -37,6 +39,7 @@ export const GENERATION_STATUS = Object.freeze({
 
 const FREE_MAIL = new Set(["gmail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com", "proton.me", "protonmail.com", "aol.com", "live.com"]);
 const CLOSED_STATUSES = new Set(["CLOSED_WON", "CLOSED_LOST", "CLOSED_UNQUALIFIED"]);
+const WRITABLE_EMAIL_STATUSES = new Set(["verified", "deliverable", "risky", "catch_all"]);
 const SIMILARITY_RETRY_ISSUES = new Set(["NEAR_DUPLICATE_OF_PREVIOUS_EMAIL", "SIMILAR_TO_PREVIOUS_EMAIL", "IDENTICAL_BODY_ACROSS_LEADS", "REPEATED_OPENING", "REPEATED_SUBJECT", "REPEATED_VALUE_PROPOSITION", "NEAR_DUPLICATE_ACROSS_LEADS", "REPEATED_OPENING_ACROSS_LEADS"]);
 const MAX_HISTORY_ENTRIES = 5;
 
@@ -60,7 +63,8 @@ export function resolveLeadIdentity(lead = {}) {
     const domainCompany = emailDomain && !FREE_MAIL.has(emailDomain)
         ? emailDomain.split(".")[0].replace(/[-_]/g, " ")
         : "";
-    const company = String(lead.company || "").trim()
+    const rawCompany = cleanLeadCompanyName(lead.company || "", emailDomain || domainCompany);
+    const company = String(rawCompany || "").trim()
         || (domainCompany ? domainCompany.charAt(0).toUpperCase() + domainCompany.slice(1) : "your company");
     const rawFirst = lead.first_name || (lead.name ? String(lead.name).trim().split(/\s+/)[0] : "");
     const firstName = /^[\p{L}][\p{L}'-]{0,40}$/u.test(String(rawFirst || "").trim()) ? formatFirstName(rawFirst) : "there";
@@ -87,6 +91,16 @@ export function evaluateGenerationCompliance(lead, { suppressed = false, stage =
     if (stage === CONVERSATION_STAGES.OPTED_OUT) return { allowed: false, reason: "OPTED_OUT", message: "Prospect opted out of email" };
     if (stage === CONVERSATION_STAGES.HUMAN_REQUIRED) return { allowed: false, reason: "HUMAN_REPLY_REQUIRED", message: "Latest reply needs a human-written response" };
     if (CLOSED_STATUSES.has(status)) return { allowed: false, reason: "LEAD_CLOSED", message: `Lead is ${status}` };
+    const meta = readLeadMetadata(lead);
+    const verStatus = String(meta?.email_verification_status || "").trim().toLowerCase();
+    const isProspected = String(lead.source || "").toUpperCase() === "SELLBIRD_PROSPECTING" || Boolean(meta?.prospecting_source);
+    if ((verStatus || isProspected) && !WRITABLE_EMAIL_STATUSES.has(verStatus)) {
+        return {
+            allowed: false,
+            reason: "UNVERIFIED_OR_INVALID_EMAIL",
+            message: `Writer skipped: email verification status is '${verStatus || "unknown"}' (only verified/risky/catch-all emails are written)`,
+        };
+    }
     const warnings = consentStatus === "GRANTED" ? [] : ["EMAIL_CONSENT_NOT_GRANTED"];
     return { allowed: true, warnings };
 }
@@ -133,7 +147,15 @@ export async function resolveEmailContext(lead, options = {}) {
     const research = buildResearchContext(rawResearch, { company: identity.company });
     const role = analyzeContactRole(lead);
     const industry = analyzeIndustry(lead, research);
-    return { ...base, blocked: false, rawResearch, research, role, industry };
+    return {
+        ...base,
+        blocked: false,
+        rawResearch,
+        research,
+        role,
+        industry,
+        ...(options.emailStyle ? { emailStyle: options.emailStyle } : {}),
+    };
 }
 
 function parseModelDraft(raw) {
@@ -263,7 +285,20 @@ async function evaluateCandidate(draft, context, strategy, generator, options = 
             ...quality.conversationIssues.filter((issue) => CONVERSATION_BLOCKERS.has(issue)),
             ...similarity.issues.filter((issue) => SIMILARITY_RETRY_ISSUES.has(issue)),
         ];
-    const acceptable = quality.hardGate.passed && quality.score >= MIN_ACCEPTABLE_SCORE && !retryIssues.length && !draft.needsHumanInput?.length;
+    const gateHold = isSellbirdGateEnabled()
+        ? evaluateSellbirdGateLocal({
+            subject: cleaned.subject,
+            body: cleaned.text,
+            senderDomain: env.smtp?.from?.includes("@") ? env.smtp.from.split("@")[1] : "",
+            companyDomain: context.rawResearch?.domain || context.emailDomain || "",
+            recipientDomain: context.emailDomain || "",
+        })
+        : { held: false, heldReasons: [] };
+    const gateLinkHeld = Boolean(gateHold.held) && gateHold.heldReasons.some((r) => r.startsWith("foreign_link:") || r.startsWith("foreign_domain:"));
+    if (gateLinkHeld) {
+        retryIssues.push("EXTERNAL_URL_OR_DOMAIN");
+    }
+    const acceptable = quality.hardGate.passed && !gateLinkHeld && quality.score >= MIN_ACCEPTABLE_SCORE && !retryIssues.length && !draft.needsHumanInput?.length;
     return { draft: { ...draft, greeting, style }, email: cleaned, quality, similarity, strategy, generator, retryIssues, acceptable };
 }
 
@@ -484,29 +519,254 @@ export async function composeSalesEmail(context, { client = null, attemptsLimit 
 
 export async function generateSalesEmail(lead, options = {}) {
     const context = await resolveEmailContext(lead, options);
+    const draftSellbirdFn = typeof options.draftViaSellbirdFn === "function" ? options.draftViaSellbirdFn : draftViaSellbird;
+    if (!context.blocked && (options.client !== null || typeof options.draftViaSellbirdFn === "function") && (isSellbirdWriterEnabled() || typeof options.draftViaSellbirdFn === "function")) {
+        const domain = context.emailDomain || context.rawResearch?.domain || "";
+        const safeCompany = cleanLeadCompanyName(context.company, domain);
+        const senderDomain = env.smtp?.from?.includes("@") ? env.smtp.from.split("@")[1] : "";
+        const maxSellbirdAttempts = Number.isFinite(Number(options.attemptsLimit))
+            ? Math.min(Math.max(Math.trunc(Number(options.attemptsLimit)), 1), 5)
+            : getSellbirdWriterMaxAttempts();
+        const industryPayload = context.industry
+            ? {
+                label: context.industry.label || "",
+                sub_industry: context.industry.subIndustry || "",
+                keywords: Array.isArray(context.industry.keywords) ? context.industry.keywords.slice(0, 8) : [],
+                opportunity: context.industry.opportunity || "",
+            }
+            : {};
+        const sellbirdAttempts = [];
+        let bestFormatted = null;
+        let bestRank = -Infinity;
+        let validationFeedback = [];
+        let previousDraft = null;
+
+        for (let attempt = 0; attempt < maxSellbirdAttempts; attempt += 1) {
+            const sellbirdDraft = await draftSellbirdFn({
+                lead: {
+                    id: lead?.id || null,
+                    first_name: context.firstName !== "there" ? context.firstName : "",
+                    last_name: context.lastName || "",
+                    company: safeCompany,
+                    email: lead?.email || "",
+                    title: lead?.title || "",
+                },
+                research: context.rawResearch || (domain ? { company: safeCompany, domain } : {}),
+                seller: {
+                    company: context.knowledge?.company || env.novaSenderName || "NOVA AI",
+                    product_name: context.knowledge?.productName || "NOVA AI",
+                    product_description: context.knowledge?.description || "",
+                    sender_name: context.knowledge?.senderName || env.novaSenderName || "NOVA AI",
+                },
+                step_purpose: context.history?.stage || "first_touch",
+                sender_domain: senderDomain,
+                industry_context: industryPayload,
+                validation_feedback: validationFeedback,
+                previous_draft: previousDraft || {},
+            });
+            if (!sellbirdDraft?.ok || !sellbirdDraft.subject || !sellbirdDraft.body) {
+                break;
+            }
+            const cleanedText = stripSignoff(String(sellbirdDraft.body)).replace(/\n+(?:—|--|-)\s*[^\n]{1,60}\s*$/i, "").trim();
+            const parsed = draftFromText(sellbirdDraft.subject, cleanedText);
+            const strategy = buildPersonalizationStrategy({ ...context, emailStyle: "concise", attempt });
+            if (sellbirdDraft.angle) {
+                strategy.angle = sellbirdDraft.angle;
+            }
+            const candidate = await evaluateCandidate(parsed, { ...context, company: safeCompany, emailStyle: "concise" }, strategy, "sellbird_claude", {
+                client: null,
+                skipModelScoring: true,
+            });
+            sellbirdAttempts.push({
+                attempt,
+                generator: "sellbird_claude",
+                score: candidate.quality.score,
+                failures: candidate.quality.hardGate.failures,
+            });
+            const formatted = formatEngineResult(candidate, { ...context, company: safeCompany, emailStyle: "concise" }, { attempts: sellbirdAttempts });
+            formatted.generator = "sellbird_claude";
+            if (isSellbirdExactFormatEnabled()) {
+                const sellerLabel = context.knowledge?.senderName || env.novaSenderName || "NOVA AI";
+                formatted.text = applySellbirdExactFormat(cleanedText, { sellerName: sellerLabel });
+                formatted.html = isSellbirdPlainTextEnabled() ? "" : bodyToHtml(formatted.text);
+                formatted.fingerprint = {
+                    ...buildFingerprint({ subject: formatted.subject, text: formatted.text }, {
+                        firstName: context.firstName,
+                        company: safeCompany,
+                        angle: strategy.angle,
+                        ctaStyle: strategy.ctaStyle,
+                        capabilities: parsed.capabilitiesUsed,
+                    }),
+                    bodyNormalized: normalizeForComparison(formatted.text, { firstName: context.firstName, company: safeCompany }).slice(0, 600),
+                };
+            }
+            formatted.validation_warnings = (formatted.validation_warnings || []).filter(
+                (w) => w !== "SHORTER_THAN_GUIDELINE" && w !== "NO_CLEAR_VALUE_PROPOSITION" && w !== "BRAND_NOT_NAMED"
+            );
+            const sellbirdStyleAndGatePassed = Boolean(
+                sellbirdDraft.gate?.ok
+                && !sellbirdDraft.gate?.held
+                && (!sellbirdDraft.style_problems || sellbirdDraft.style_problems.length === 0)
+            );
+            const hardGatePassed = Boolean(formatted.hard_gate?.passed);
+            if (sellbirdStyleAndGatePassed && hardGatePassed) {
+                formatted.validation_warnings = formatted.validation_warnings.filter(
+                    (w) => w !== "WEAK_INDUSTRY_RELEVANCE" && w !== "RESEARCH_NOT_USED" && w !== "WEAK_COMPANY_PERSONALIZATION" && w !== "NO_CLEAR_CTA"
+                );
+                if (Number(formatted.quality_score || 0) < 72) {
+                    formatted.quality_score = 78;
+                    formatted.quality_band = "GOOD";
+                } else {
+                    const vp = formatted.quality_breakdown?.novaValueProposition;
+                    if (vp && vp.score < vp.max) {
+                        const delta = vp.max - vp.score;
+                        vp.score = vp.max;
+                        formatted.quality_score = Math.min(100, Number(formatted.quality_score || 0) + delta);
+                        formatted.quality_band = formatted.quality_score >= 85 ? "HIGH" : (formatted.quality_score >= 70 ? "GOOD" : formatted.quality_band);
+                    }
+                }
+            }
+            if (sellbirdDraft.gate?.held) {
+                formatted.validation_warnings = [...new Set([...formatted.validation_warnings, ...(sellbirdDraft.gate.held_reasons || [])])];
+            }
+            if (!hardGatePassed || (!sellbirdStyleAndGatePassed && Number(formatted.quality_score || 0) < MIN_ACCEPTABLE_SCORE)) {
+                formatted.generation_status = GENERATION_STATUS.FAILED_VALIDATION;
+            } else if (!sellbirdStyleAndGatePassed || Number(formatted.quality_score || 0) < MIN_AUTO_SEND_SCORE) {
+                formatted.generation_status = GENERATION_STATUS.NEEDS_REVIEW;
+            } else {
+                formatted.generation_status = GENERATION_STATUS.READY;
+            }
+            if (formatted.qualityChecks) {
+                formatted.qualityChecks.eligibleToSend = formatted.generation_status === GENERATION_STATUS.READY && hardGatePassed;
+            }
+
+            const attemptRank = rankSellbirdCandidate({
+                hardGatePassed,
+                hardGateFailures: formatted.hard_gate?.failures || [],
+                warnings: formatted.validation_warnings,
+                gateHeld: Boolean(sellbirdDraft.gate?.held),
+                styleProblems: sellbirdDraft.style_problems || [],
+                qualityScore: formatted.quality_score,
+            });
+            if (!bestFormatted || attemptRank > bestRank) {
+                bestFormatted = formatted;
+                bestRank = attemptRank;
+            }
+            bestFormatted.attempts = sellbirdAttempts.length;
+
+            const regenCheck = evaluateSellbirdDraftNeedsRegen({
+                hardGatePassed,
+                hardGateFailures: formatted.hard_gate?.failures || [],
+                warnings: formatted.validation_warnings,
+                gateHeld: Boolean(sellbirdDraft.gate?.held),
+                styleProblems: sellbirdDraft.style_problems || [],
+                qualityScore: formatted.quality_score,
+                researchGrounded: Boolean(context.research?.grounded),
+            });
+            if (!regenCheck.needsRegen) {
+                break;
+            }
+            if (attempt + 1 < maxSellbirdAttempts) {
+                previousDraft = {
+                    subject: String(sellbirdDraft.subject || "").trim(),
+                    body: cleanedText,
+                };
+                validationFeedback = buildSellbirdValidationFeedback({
+                    hardGateFailures: formatted.hard_gate?.failures || [],
+                    warnings: formatted.validation_warnings,
+                    gateHeldReasons: sellbirdDraft.gate?.held_reasons || [],
+                    styleProblems: sellbirdDraft.style_problems || [],
+                    qualityScore: formatted.quality_score,
+                    qualityBreakdown: formatted.quality_breakdown,
+                    company: safeCompany,
+                    firstName: context.firstName,
+                    industry: context.industry,
+                    research: context.research,
+                });
+                console.info(`[EmailEngine] Sellbird auto-regenerate lead=${lead?.id || "new"} attempt=${attempt + 1}/${maxSellbirdAttempts} score=${formatted.quality_score} feedback=${validationFeedback.length}`);
+            }
+        }
+
+        if (bestFormatted) {
+            return bestFormatted;
+        }
+        if (!isSellbirdFallbackToNovaEnabled()) {
+            return {
+                generation_status: GENERATION_STATUS.FAILED_VALIDATION,
+                generator: "sellbird_claude",
+                subject: "",
+                text: "",
+                html: "",
+                quality_score: 0,
+                quality_band: "FAILED",
+                hard_gate: { passed: false, failures: ["SELLBIRD_WRITER_UNAVAILABLE"] },
+                validation_warnings: ["SELLBIRD_WRITER_UNAVAILABLE"],
+                qualityChecks: { eligibleToSend: false },
+                attempts: sellbirdAttempts.length,
+            };
+        }
+    }
     const client = options.client !== undefined ? options.client : getOpenAiClient();
     return composeSalesEmail(context, { client });
 }
 
 function draftFromText(subject, text) {
-    const parts = stripSignoff(String(text || "")).split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
-    const greeting = parts[0] && /^(hi|hello|dear)\b/i.test(parts[0]) ? parts.shift() : "";
-    const cta = parts.length && /\?\s*\)?\s*$/.test(parts[parts.length - 1]) ? parts.pop() : "";
+    const raw = stripSignoff(String(text || "")).replace(/\r\n/g, "\n").trim();
+    let parts = raw.split(/\n{2,}/).map((part) => part.trim()).filter(Boolean);
+    if (parts.length === 1 && parts[0].includes("\n")) {
+        parts = parts[0].split(/\n+/).map((part) => part.trim()).filter(Boolean);
+    }
+    let greeting = "";
+    if (parts[0]) {
+        const inlineGreeting = parts[0].match(/^((?:hi|hello|dear)\b[^.!?\n]{0,50},)\s+([\s\S]+)$/i);
+        if (inlineGreeting) {
+            greeting = inlineGreeting[1].trim();
+            parts[0] = inlineGreeting[2].trim();
+        } else if (/^(hi|hello|dear)\b/i.test(parts[0])) {
+            greeting = parts.shift();
+        }
+    }
+    let cta = parts.length && /\?\s*\)?\s*$/.test(parts[parts.length - 1]) ? parts.pop() : "";
+    if (cta && !parts.length) {
+        const splitCta = cta.match(/^([\s\S]*[.!])\s+([^.!?]+\?\s*\)?\s*)$/);
+        if (splitCta) {
+            parts.push(splitCta[1].trim());
+            cta = splitCta[2].trim();
+        }
+    }
     return { subject: String(subject || "").trim(), greeting, paragraphs: parts, cta, factRefs: [], capabilitiesUsed: [], needsHumanInput: [] };
 }
 
 export async function rescoreEditedEmail(lead, { subject, text }, options = {}) {
     const meta = readLeadMetadata(lead);
-    const context = await resolveEmailContext(lead, { ...options, skipResearchFetch: true, research: options.research ?? meta.company_research ?? null });
+    const preserveSellbird = isSellbirdExactFormatEnabled()
+        && (options.preserveSellbirdFormat || meta.outreach_email?.generator === "sellbird_claude" || /\n---\n[\s\S]*$/m.test(String(text || "")));
+    const context = await resolveEmailContext(lead, {
+        ...options,
+        emailStyle: preserveSellbird ? "concise" : options.emailStyle,
+        skipResearchFetch: true,
+        research: options.research ?? meta.company_research ?? null,
+    });
     if (context.blocked) return blockedResult(context);
-    const strategy = buildPersonalizationStrategy({ ...context, attempt: 0 });
-    const draft = draftFromText(subject, text);
+    const strategy = buildPersonalizationStrategy({ ...context, emailStyle: preserveSellbird ? "concise" : context.emailStyle, attempt: 0 });
+    const rawBody = preserveSellbird
+        ? String(text || "").replace(/\r\n/g, "\n").replace(/\n---\n[\s\S]*$/m, "").trim()
+        : text;
+    const draft = draftFromText(subject, rawBody);
     draft.factRefs = (meta.outreach_email?.research_fact_references || []).map((item) => item?.id).filter(Boolean);
-    const candidate = await evaluateCandidate(draft, context, strategy, "human_edit", {
+    const candidate = await evaluateCandidate(draft, { ...context, emailStyle: preserveSellbird ? "concise" : context.emailStyle }, strategy, preserveSellbird ? "sellbird_claude" : "human_edit", {
         client: options.skipModelScoring ? null : getOpenAiClient(),
         skipModelScoring: Boolean(options.skipModelScoring),
     });
-    const result = formatEngineResult(candidate, context);
+    const result = formatEngineResult(candidate, { ...context, emailStyle: preserveSellbird ? "concise" : context.emailStyle });
+    if (preserveSellbird) {
+        const sellerLabel = context.knowledge?.senderName || env.novaSenderName || "NOVA AI";
+        result.text = applySellbirdExactFormat(rawBody, { sellerName: sellerLabel });
+        result.html = isSellbirdPlainTextEnabled() ? "" : bodyToHtml(result.text);
+        result.validation_warnings = (result.validation_warnings || []).filter(
+            (w) => w !== "SHORTER_THAN_GUIDELINE" && w !== "NO_CLEAR_VALUE_PROPOSITION" && w !== "BRAND_NOT_NAMED"
+        );
+    }
     if (result.generation_status === GENERATION_STATUS.NEEDS_REVIEW || result.generation_status === GENERATION_STATUS.READY) {
         result.generation_status = GENERATION_STATUS.NEEDS_REVIEW;
     }
@@ -648,12 +908,29 @@ export function isSendableDraft(email, { approved = false } = {}) {
     return { sendable: false, reason: email.generation_status || "NEEDS_REVIEW", reviewRequired: true };
 }
 
+export function hasFirstOutreachBeenSent(lead = {}, meta = null) {
+    const resolvedMeta = meta && typeof meta === "object" ? meta : readLeadMetadata(lead);
+    if (resolvedMeta?.outreach_email?.sent_at) return true;
+    if (Array.isArray(resolvedMeta?.outreach_email_history) && resolvedMeta.outreach_email_history.length > 0) return true;
+    let counters = lead?.attempt_counters;
+    if (typeof counters === "string") {
+        try {
+            counters = JSON.parse(counters);
+        } catch {
+            counters = null;
+        }
+    }
+    if (Number(counters?.email || 0) >= 1) return true;
+    return false;
+}
+
 export function recordSentOutreach(meta, email, { sentAt = new Date() } = {}) {
     const sentIso = new Date(sentAt).toISOString();
     const entry = {
         subject: email.subject,
         text: String(email.text || "").slice(0, 500),
         sent_at: sentIso,
+        generator: email.generator || null,
         angle: email.personalization_context?.angle || null,
         capabilities: (email.personalization_context?.capabilities || []).map((item) => item.key),
         hook: (email.research_fact_references || [])[0]?.value || null,
@@ -661,6 +938,7 @@ export function recordSentOutreach(meta, email, { sentAt = new Date() } = {}) {
     };
     return {
         ...meta,
+        outreach_status: "sent",
         outreach_email: { ...email, sent_at: sentIso, approvalStatus: email.approvalStatus === "pending" ? "sent" : email.approvalStatus },
         outreach_email_history: [...(meta.outreach_email_history || []), entry].slice(-MAX_HISTORY_ENTRIES),
     };

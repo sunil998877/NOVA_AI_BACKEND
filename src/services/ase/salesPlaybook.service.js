@@ -25,7 +25,6 @@ Our {{product_or_service}} helps eligible businesses with {{approved_value_propo
 
 {{preferred_cta}}
 
-Best regards,
 {{sender_name}}
 {{brand_name}}`,
     },
@@ -39,7 +38,6 @@ Following up from {{brand_name}} about {{product_or_service}} for {{company_name
 
 {{preferred_cta}}
 
-Best regards,
 {{sender_name}}
 {{brand_name}}`,
     },
@@ -53,7 +51,6 @@ Best regards,
 
 {{preferred_cta}}
 
-Best regards,
 {{sender_name}}
 {{brand_name}}`,
     },
@@ -65,7 +62,6 @@ I would like to walk {{company_name}} through {{product_or_service}}.
 
 {{demo_link}}
 
-Best regards,
 {{sender_name}}
 {{brand_name}}`,
     },
@@ -77,7 +73,6 @@ Here is the approved pricing information we can share:
 
 {{approved_pricing}}
 
-Best regards,
 {{sender_name}}
 {{brand_name}}`,
     },
@@ -89,7 +84,6 @@ Confirming our next step for {{company_name}}.
 
 {{meeting_link}}
 
-Best regards,
 {{sender_name}}
 {{brand_name}}`,
     },
@@ -103,7 +97,6 @@ Sharing the approved information from {{brand_name}} for {{company_name}}.
 
 {{preferred_cta}}
 
-Best regards,
 {{sender_name}}
 {{brand_name}}`,
     },
@@ -115,7 +108,6 @@ I am checking in from {{brand_name}} in case {{product_or_service}} is relevant 
 
 {{preferred_cta}}
 
-Best regards,
 {{sender_name}}
 {{brand_name}}`,
     },

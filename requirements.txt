@@ -1,0 +1,3 @@
+-r ml_service/requirements.txt
+-r prospecting_service/requirements.txt
+-r sellbird_service/requirements.txt

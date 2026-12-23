@@ -130,7 +130,7 @@ async function buildDraftContext(lead, orgId, inboundId) {
     return { seller: sellerFactsFromPlaybook(playbook), research, history };
 }
 
-export async function createReplyDraft({ lead, orgId, inbound, classification, client = undefined }) {
+export async function createReplyDraft({ lead, orgId, inbound, classification, meeting = null, client = undefined }) {
     if (classification.route === REPLY_ROUTES.SUPPRESS || classification.route === REPLY_ROUTES.NO_REPLY) {
         await InboundEmail.updateStatus(orgId, inbound.id, classification.route === REPLY_ROUTES.SUPPRESS ? "SUPPRESSED" : "NO_REPLY_NEEDED").catch(() => {});
         await LeadEvent.create({
@@ -150,7 +150,7 @@ export async function createReplyDraft({ lead, orgId, inbound, classification, c
 
     const context = await buildDraftContext(lead, orgId, inbound.id);
     const modelClient = client === undefined ? (isTestRun() ? null : getOpenAiClient()) : client;
-    const generated = await generateReplyDraft({ lead, inbound, classification, ...context, client: modelClient });
+    const generated = await generateReplyDraft({ lead, inbound, classification, meeting, ...context, client: modelClient });
     const status = draftStatusFor({ route: classification.route, guardIssues: generated.guardIssues, needsHumanInput: generated.needsHumanInput, text: generated.text });
     const reasons = [
         classification.route === REPLY_ROUTES.HUMAN_REVIEW ? `Sensitive reply (${(classification.reviewFlags || []).join(", ") || classification.intent})` : null,
@@ -222,7 +222,7 @@ export async function ingestReply(lead, payload = {}, { enrollment = null, match
     if (classification.intent === REPLY_INTENTS.OPT_OUT) await applyOptOut(lead, orgId, { inboundId: inbound.id });
     if (duplicate) return { inbound, draft: await EmailReplyDraft.findByInbound(orgId, inbound.id), classification, duplicate };
     const meeting = await applyReplyHandoff(lead, orgId, inbound, classification);
-    const drafted = await createReplyDraft({ lead, orgId, inbound, classification });
+    const drafted = await createReplyDraft({ lead, orgId, inbound, classification, meeting });
     const autoSent = await autoSendReplyIfAutomated({
         lead,
         orgId,

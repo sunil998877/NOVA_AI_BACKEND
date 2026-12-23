@@ -80,7 +80,7 @@ export async function executeCampaignDryRun(campaignId, userId, orgId = 1) {
 
         const rendered = renderCampaignEmail({
             subject: campaign.subject || `Campaign: ${campaign.title}`,
-            body: campaign.body || `Hello {{recipientName}},\n\nBest regards,<br>{{senderName}}`,
+            body: campaign.body || `Hello {{recipientName}},\n\n{{senderName}}`,
             recipient: {
                 id: mail.id,
                 email,

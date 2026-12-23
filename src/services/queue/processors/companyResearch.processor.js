@@ -3,6 +3,7 @@ import { query } from "../../../config/db.js";
 import { cleanDomain, isUsableResearchProfile } from "../../ase/companyResearch.service.js";
 import { researchLeadCompany } from "../../leads/companyResearchQueue.js";
 import { storeOutreachDraft } from "../../ase/leadEmailDrafter.service.js";
+import { hasFirstOutreachBeenSent } from "../../ase/emailEngine/salesEmailEngine.service.js";
 import { enqueueEmailPersonalizationJob } from "../enqueue.js";
 import { emitOrgEvent, publishAseEvent } from "../realtime.js";
 import { setCachedResearch } from "../cache.service.js";
@@ -45,14 +46,16 @@ async function reuseResearchForDomain(lead, research) {
                 ...meta,
                 company_research: research,
                 company_research_status: "ready",
-                outreach_status: meta.outreach_email?.subject ? meta.outreach_status : "writing",
+                outreach_status: hasFirstOutreachBeenSent(row, meta) ? "sent" : (meta.outreach_email?.subject ? meta.outreach_status : "writing"),
             },
         }, orgId);
         reused += 1;
-        const queued = await enqueueEmailPersonalizationJob({ id: row.id, organization_id: orgId, user_id: lead.user_id || null }, research);
-        if (!queued) {
-            const sibling = await Lead.findById(row.id, orgId);
-            await storeOutreachDraft(sibling || { id: row.id, organization_id: orgId, metadata: { ...meta, company_research: research } }, research).catch(() => {});
+        if (!hasFirstOutreachBeenSent(row, meta)) {
+            const queued = await enqueueEmailPersonalizationJob({ id: row.id, organization_id: orgId, user_id: lead.user_id || null }, research);
+            if (!queued) {
+                const sibling = await Lead.findById(row.id, orgId);
+                await storeOutreachDraft(sibling || { id: row.id, organization_id: orgId, metadata: { ...meta, company_research: research } }, research).catch(() => {});
+            }
         }
     }
     return reused;
@@ -66,7 +69,8 @@ export async function processCompanyResearchJob(job) {
     if (lead.do_not_contact) return { skipped: true, reason: "dnc" };
 
     const meta = readMetadata(lead);
-    if (meta.company_research_status !== "pending" || meta.outreach_status !== "writing") {
+    const alreadySent = hasFirstOutreachBeenSent(lead, meta);
+    if (!alreadySent && (meta.company_research_status !== "pending" || meta.outreach_status !== "writing")) {
         await Lead.updateById(lead.id, {
             metadata: {
                 ...meta,
@@ -125,10 +129,13 @@ export async function processCompanyResearchJob(job) {
     await setCachedResearch(domain, research, orgId, lead.company || research.company || "");
     const reused = await reuseResearchForDomain(lead, research);
 
-    const queued = await enqueueEmailPersonalizationJob(lead, research);
-    if (!queued) {
-        const latest = await Lead.findById(lead.id, orgId);
-        await storeOutreachDraft(latest || lead, research);
+    const latest = await Lead.findById(lead.id, orgId);
+    const latestMeta = readMetadata(latest || lead);
+    if (!hasFirstOutreachBeenSent(latest || lead, latestMeta)) {
+        const queued = await enqueueEmailPersonalizationJob(latest || lead, research);
+        if (!queued) {
+            await storeOutreachDraft(latest || lead, research);
+        }
     }
 
     emitOrgEvent(orgId, "company_research_completed", {

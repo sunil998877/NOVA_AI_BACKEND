@@ -5,6 +5,7 @@ import { tryPlaybookVoice } from "../salesPlaybook.service.js";
 import { resolvePublicBaseUrl } from "../../../utils/publicBaseUrl.js";
 import { isGroundedResearch } from "../companyResearch.service.js";
 import { formatSignalsForVoice } from "../../../modules/intelligence/services/signals.service.js";
+import { validateCallablePhone } from "../../leads/phoneNumber.service.js";
 
 export class PlivoVoiceAdapter extends BaseChannelAdapter {
     constructor() {
@@ -66,33 +67,16 @@ export class PlivoVoiceAdapter extends BaseChannelAdapter {
     }
 
     async execute(lead, action, payload = {}) {
-        if (!lead || !lead.phone) {
+        const phoneCheck = validateCallablePhone(lead);
+        if (!phoneCheck.valid) {
             return {
                 channel: "VOICE",
                 status: "FAILED",
-                error: "Lead has no phone number",
+                error: phoneCheck.reason || `Lead phone number is unverified or invalid: ${lead?.phone || ""}`,
                 rawResponse: null,
             };
         }
-
-        let to = String(lead.phone || "").replace(/[^\d+]/g, "");
-        if (to.startsWith("0") && to.length === 11) {
-            to = "+91" + to.slice(1);
-        } else if (!to.startsWith("+") && to.length === 10 && /^[6-9]/.test(to)) {
-            to = "+91" + to;
-        } else if (!to.startsWith("+") && to.length === 12 && to.startsWith("91")) {
-            to = "+" + to;
-        }
-
-        const digitsOnly = to.replace(/[^\d]/g, "");
-        if (digitsOnly.length < 10 || digitsOnly.length > 15) {
-            return {
-                channel: "VOICE",
-                status: "FAILED",
-                error: `Lead phone number is unverified or invalid: ${lead.phone}`,
-                rawResponse: null,
-            };
-        }
+        const to = phoneCheck.phone;
 
         const from = String(payload.from || process.env.PLIVO_PHONE_NUMBER || "+15550001234").replace(/[^\d+]/g, "");
         let effectiveBaseUrl = (process.env.PUBLIC_API_URL || env.publicApiUrl || env.frontendUrl || "http://localhost:3001").replace(/\/$/, "");

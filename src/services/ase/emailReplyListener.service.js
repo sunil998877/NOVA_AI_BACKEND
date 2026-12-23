@@ -11,7 +11,7 @@ import { normalizeChannelOutcome, ASE_OUTCOMES } from "./outcomeNormalizer.servi
 import { classifyInteractionIntent } from "./brain/intentClassification.service.js";
 import { getIo } from "../../socket/socketServer.js";
 import { followUpEngine } from "../followup/followUpEngine.service.js";
-import { haltOutreachForLead } from "./outreachHalt.service.js";
+import { haltOutreachForLead, haltOutreachForCompanyDomain } from "./outreachHalt.service.js";
 import { withCycleLock } from "../queue/cache.service.js";
 import { classifyInboundReply, recordInboundReply } from "./replyApproval.service.js";
 import { REPLY_INTENTS, REPLY_ROUTES } from "../../schema/inbound-email.schema.js";
@@ -380,8 +380,13 @@ class EmailReplyListenerService {
                                     organizationIds: Array.isArray(config.organizationIds) ? config.organizationIds : null,
                                     senderAccountId: config.senderAccountId || null,
                                 });
+                                let processedAmbiguous = false;
                                 if (result?.processed) {
                                     processedCount++;
+                                    processedAmbiguous = Boolean(result.ambiguous);
+                                }
+                                if (processedAmbiguous) {
+                                    continue;
                                 }
                             }
 
@@ -439,6 +444,33 @@ class EmailReplyListenerService {
             ? [...new Set(organizationIds.map(Number).filter((id) => Number.isFinite(id) && id > 0))]
             : (mailboxOrgId ? [mailboxOrgId] : [null]);
 
+        const bounceSender = /^(mailer-daemon|postmaster|noreply-dsn|bounces?)@/i.test(cleanFrom);
+        const bounceContent = /\b(delivery status notification|undeliverable|address not found|user unknown|mailbox unavailable|550 5\.1\.1|permanently failed)\b/i.test(`${subject || ""}\n${body || ""}`);
+        if (bounceSender || bounceContent) {
+            const targetEmails = [...new Set(
+                String(body || "").match(/[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi) || []
+            )].map((e) => e.toLowerCase()).filter((e) => e !== cleanFrom && !/^(mailer-daemon|postmaster)@/i.test(e));
+
+            for (const candOrgId of candidateOrgIds) {
+                for (const bouncedEmail of targetEmails) {
+                    const bouncedLead = await Lead.findByEmail(bouncedEmail, candOrgId || 1).catch(() => null);
+                    if (!bouncedLead) continue;
+                    const bOrgId = Number(bouncedLead.organization_id || candOrgId || 1);
+                    await haltOutreachForLead(bOrgId, bouncedLead.id, "Email bounced").catch(() => null);
+                    await LeadEvent.create({
+                        organization_id: bOrgId,
+                        lead_id: bouncedLead.id,
+                        channel: "EMAIL",
+                        event_type: "EMAIL_BOUNCED",
+                        status: "BOUNCED",
+                        payload: { bouncedEmail, from: cleanFrom, subject, messageId },
+                        idempotency_key: `bounced_${bOrgId}_${bouncedLead.id}_${messageId || Date.now()}`,
+                    }).catch(() => null);
+                    return { processed: true, bounced: true, leadId: bouncedLead.id, bouncedEmail };
+                }
+            }
+        }
+
         let match = { lead: null, enrollment: null, ambiguous: false };
         let matchedOrgId = mailboxOrgId;
         let fallbackMatch = null;
@@ -466,6 +498,37 @@ class EmailReplyListenerService {
         if (!match.lead && fallbackMatch) {
             match = fallbackMatch;
             matchedOrgId = fallbackOrgId;
+        }
+
+        if (match.ambiguous) {
+            const cleanSubj = String(subject || "").replace(/^\s*((re|fw|fwd)\s*:\s*)+/i, "").trim().toLowerCase();
+            if (cleanSubj && cleanFrom) {
+                const subjRows = await query(
+                    `SELECT fe.id AS enrollment_id, fe.lead_id, fe.organization_id
+                     FROM follow_up_enrollments fe
+                     INNER JOIN leads l ON l.id = fe.lead_id AND l.organization_id = fe.organization_id
+                     WHERE LOWER(l.email) = ?
+                       AND LOWER(TRIM(COALESCE(fe.initial_subject, ''))) = ?
+                     ORDER BY fe.id DESC
+                     LIMIT 1`,
+                    [cleanFrom, cleanSubj]
+                ).catch(() => []);
+                if (subjRows && subjRows.length > 0) {
+                    const hit = subjRows[0];
+                    const resolvedLead = await Lead.findById(hit.lead_id, hit.organization_id).catch(() => null);
+                    const resolvedEnr = await FollowUpEnrollment.findById(hit.enrollment_id, hit.organization_id).catch(() => null);
+                    if (resolvedLead) {
+                        match = {
+                            lead: resolvedLead,
+                            enrollment: resolvedEnr,
+                            organization_id: Number(hit.organization_id),
+                            matchedBy: "SUBJECT_DISAMBIGUATED",
+                            ambiguous: false,
+                        };
+                        matchedOrgId = Number(hit.organization_id);
+                    }
+                }
+            }
         }
 
         if (match.ambiguous) {
@@ -497,6 +560,9 @@ class EmailReplyListenerService {
                 lead = await Lead.findByEmail(candidateOrgId, cleanFrom);
                 if (lead) break;
             }
+        }
+        if (!lead && !mailboxOrgId && (!Array.isArray(organizationIds) || organizationIds.length === 0)) {
+            lead = await Lead.findByEmailAnyOrg(cleanFrom);
         }
 
         if (!lead) return null;
@@ -569,6 +635,12 @@ class EmailReplyListenerService {
 
         if (outcome === ASE_OUTCOMES.DNC) {
             await haltOutreachForLead(orgId, lead.id, "Prospect requested DNC by email reply").catch(() => {});
+        }
+        if (process.env.ASE_STOP_COMPANY_ON_REPLY !== "false") {
+            await haltOutreachForCompanyDomain(orgId, lead.email || cleanFrom, {
+                excludeLeadId: lead.id,
+                reason: `Colleague ${lead.email || cleanFrom} replied`,
+            }).catch(() => null);
         }
 
         const currentScore = Number(lead.priority || 50);

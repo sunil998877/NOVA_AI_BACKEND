@@ -15,6 +15,7 @@ import { handleLiveVoiceInterest, isFinishedCallEvent } from "../../services/ase
 import { schedulePlivoCallSync } from "../../services/ase/plivoCallPoll.service.js";
 import { startAutonomousCall } from "../../services/ase/autonomousCall.service.js";
 import { isClickToCallRecord } from "../../services/ase/clickToCall.service.js";
+import { validateCallablePhone } from "../../services/leads/phoneNumber.service.js";
 
 const normalizePhone = (num) => {
     if (!num) return "";
@@ -97,12 +98,9 @@ export const dispatchVoiceCall = asyncHandler(async (req, res) => {
         return res.status(404).json({ error: "Lead not found" });
     }
 
-    if (!lead.phone) {
-        return res.status(400).json({ error: "Lead has no phone number configured" });
-    }
-    const cleanedDigits = String(lead.phone || "").replace(/[^\d]/g, "");
-    if (cleanedDigits.length < 10 || cleanedDigits.length > 15) {
-        return res.status(400).json({ error: "Lead phone number is unverified or invalid" });
+    const phoneCheck = validateCallablePhone(lead);
+    if (!phoneCheck.valid) {
+        return res.status(400).json({ error: phoneCheck.reason || "Lead phone number is unverified or invalid" });
     }
 
     const eligibility = await validateDispatchEligibility(lead, "CALL", {

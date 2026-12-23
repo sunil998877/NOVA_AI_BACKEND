@@ -95,7 +95,7 @@ export const sendCampaign = asyncHandler(async (req, res) => {
 
     const apiBaseUrl = await getPublicApiUrl(req);
     const rawSubject = campaign.subject || `Campaign: ${campaign.title}`;
-    const rawBody = campaign.body || `Hello {{recipientName}},\n\nBest regards,<br>{{senderName}}`;
+    const rawBody = campaign.body || `Hello {{recipientName}},\n\n{{senderName}}`;
 
     const seenEmails = new Set();
     let eligibleCount = 0;

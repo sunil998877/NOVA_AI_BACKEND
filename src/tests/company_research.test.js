@@ -171,7 +171,8 @@ describe("outreach body signoff", () => {
     test("a model-written signoff is replaced, never doubled", async () => {
         const { sanitizeOutreachBody } = await import("../utils/outreachEmail.js");
         const out = sanitizeOutreachBody("Hi Asha,\n\nWould a short chat help?\n\nBest,\nNova", "Nova");
-        assert.equal(out, "Hi Asha,\n\nWould a short chat help?\n\nBest regards,\nNova");
+        assert.equal(out, "Hi Asha,\n\nWould a short chat help?\n\nNova");
+        assert.doesNotMatch(out, /Best regards/i);
         assert.equal((out.match(/Nova/g) || []).length, 1);
     });
 });
