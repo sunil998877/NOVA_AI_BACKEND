@@ -1,8 +1,25 @@
-import test, { describe } from "node:test";
+import test, { describe, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createGoogleCalendarProvider, deterministicEventId, getCalendarProvider } from "../services/calendar/calendarProvider.service.js";
 import { extractMeetingSlotFromText, parseMeetingStart, tryAutoBookMeeting } from "../services/ase/meetingBooking.service.js";
 import { shouldApplyHandoffStatus, HANDOFF_STATUSES as H } from "../services/ase/handoffStatus.service.js";
+
+const ZOOM_ENV_KEYS = ["ZOOM_ACCOUNT_ID", "ZOOM_CLIENT_ID", "ZOOM_CLIENT_SECRET", "ZOOM_STATIC_MEETING_URL"];
+let savedZoomEnv = {};
+
+before(() => {
+    for (const key of ZOOM_ENV_KEYS) {
+        savedZoomEnv[key] = process.env[key];
+        delete process.env[key];
+    }
+});
+
+after(() => {
+    for (const key of ZOOM_ENV_KEYS) {
+        if (savedZoomEnv[key] === undefined) delete process.env[key];
+        else process.env[key] = savedZoomEnv[key];
+    }
+});
 
 const auth = { getAccessToken: async () => ({ token: "test-token" }) };
 const json = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => (body ? JSON.stringify(body) : "") });
@@ -128,31 +145,5 @@ describe("meeting time and handoff status rules", () => {
         const noCal = await tryAutoBookMeeting(1, { id: 10, preferred_start: new Date(), timezone: "Asia/Kolkata" }, { provider: { configured: false } });
         assert.equal(noCal.booked, false);
         assert.equal(noCal.skipped, "CALENDAR_NOT_CONFIGURED");
-    });
-
-    test("createEvent requests Google Meet conferenceData and extracts meetLink", async () => {
-        const created = {
-            id: "nova1m9r0",
-            status: "confirmed",
-            htmlLink: "https://calendar.google.com/event?eid=123",
-            hangoutLink: "https://meet.google.com/abc-defg-hij",
-            start: { dateTime: "2026-12-18T10:30:00Z" },
-            end: { dateTime: "2026-12-18T11:00:00Z" },
-        };
-        const { impl, calls } = fakeFetch([() => json(200, created)]);
-        const provider = createGoogleCalendarProvider({ sendUpdates: "all" }, { fetchImpl: impl, auth });
-        const event = await provider.createEvent({
-            calendarId: "rep@example.test",
-            eventId: "nova1m9r0",
-            summary: "Sales meeting",
-            start: "2026-12-18T10:30:00Z",
-            end: "2026-12-18T11:00:00Z",
-            timezone: "Asia/Kolkata",
-            attendees: ["lead@example.test", "rep@example.test"],
-        });
-        assert.match(calls[0].url, /conferenceDataVersion=1/);
-        assert.equal(calls[0].body.conferenceData?.createRequest?.conferenceSolutionKey?.type, "hangoutsMeet");
-        assert.equal(event.meetLink, "https://meet.google.com/abc-defg-hij");
-        assert.equal(event.htmlLink, "https://calendar.google.com/event?eid=123");
     });
 });

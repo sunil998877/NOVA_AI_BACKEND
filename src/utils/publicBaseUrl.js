@@ -15,6 +15,6 @@ export async function resolvePublicBaseUrl() {
     } catch (_) {}
 
     const configured = String(env.publicApiUrl || "").replace(/\/$/, "");
-    if (configured) return configured;
+    if (configured && !/^https?:\/\/(?:www\.)?webhook\.site\b/i.test(configured)) return configured;
     return `http://localhost:${env.port || 3001}`;
 }

@@ -171,6 +171,12 @@ const redisConfig = resolveRedisConfig();
 export const env = {
     port: Number(process.env.PORT || 3000),
     nodeEnv: process.env.NODE_ENV || "development",
+    trustProxy:
+        process.env.TRUST_PROXY !== undefined && String(process.env.TRUST_PROXY).trim() !== ""
+            ? (String(process.env.TRUST_PROXY).toLowerCase() === "false"
+                ? false
+                : (Number.isInteger(Number(process.env.TRUST_PROXY)) ? Number(process.env.TRUST_PROXY) : 1))
+            : ((process.env.NODE_ENV === "production" || Boolean(process.env.RENDER || process.env.RAILWAY_ENVIRONMENT)) ? 1 : false),
     mysql: parseMysqlConfig(),
     jwtSecret: process.env.JWT_SECRET || "NOVA_AI_JWT_SECRET_9f7K2mP4xL8vQ6sR3tY5nW1aZ0cD8eF7",
     jwtExpiresIn: process.env.JWT_EXPIRES_IN || "7d",
@@ -231,7 +237,11 @@ export const env = {
     },
     novaSenderEmail: (process.env.NOVA_SENDER_EMAIL || "nova@yourdomain.com").replace(/^["']|["']$/g, "").trim(),
     novaSenderName: (process.env.NOVA_SENDER_NAME || "NOVA AI").replace(/^["']|["']$/g, "").trim(),
-    frontendUrl: process.env.FRONTEND_URL || "http://localhost:5173",
+    frontendUrl: String(process.env.FRONTEND_URL || "http://localhost:5173")
+        .split("||")[0]
+        .split(",")[0]
+        .trim()
+        .replace(/\/$/, ""),
     publicApiUrl: (process.env.PUBLIC_API_URL || "").replace(/\/$/, ""),
     youtubeApiKey: (process.env.YOUTUBE_API_KEY || "").trim(),
     instagramApiKey: (process.env.INSTAGRAM_API_KEY || process.env.RAPIDAPI_KEY || "").trim(),

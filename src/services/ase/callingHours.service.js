@@ -10,9 +10,30 @@ const CITY_TIMEZONES = [
     [/dubai|abu dhabi|uae/i, "Asia/Dubai"],
     [/singapore/i, "Asia/Singapore"],
     [/tokyo|osaka|japan/i, "Asia/Tokyo"],
-    [/sydney|melbourne|brisbane|australia|\b(nsw|vic|qld)\b/i, "Australia/Sydney"],
-    [/pune|mumbai|delhi|bengaluru|bangalore|hyderabad|chennai|kolkata|patna|mohali|chandigarh|noida|gurgaon|gurugram|jaipur|ahmedabad|surat|lucknow|indore|bhopal|kochi|coimbatore|nagpur|vadodara|india|maharashtra|karnataka|bihar|punjab|haryana|gujarat|rajasthan|telangana|kerala|tamil nadu|uttar pradesh|\bist\b/i, "Asia/Kolkata"],
+    [/sydney|melbourne|brisbane|australia|\b(nsw|vic|qld|au|aus)\b/i, "Australia/Sydney"],
+    [/pune|mumbai|delhi|bengaluru|bangalore|hyderabad|chennai|kolkata|patna|mohali|chandigarh|noida|gurgaon|gurugram|jaipur|ahmedabad|surat|lucknow|indore|bhopal|kochi|coimbatore|nagpur|vadodara|india|maharashtra|karnataka|bihar|punjab|haryana|gujarat|rajasthan|telangana|kerala|tamil nadu|uttar pradesh|\b(ist|ind)\b/i, "Asia/Kolkata"],
+    [/\b(united states|usa|u\.s\.a\.|u\.s\.|us|america)\b/i, "America/New_York"],
+    [/\b(canada|ca|can)\b/i, "America/Toronto"],
 ];
+
+const PHONE_COUNTRY_TIMEZONES = {
+    US: "America/New_York",
+    CA: "America/Toronto",
+    GB: "Europe/London",
+    UK: "Europe/London",
+    IE: "Europe/London",
+    DE: "Europe/Berlin",
+    FR: "Europe/Berlin",
+    NL: "Europe/Berlin",
+    ES: "Europe/Berlin",
+    IT: "Europe/Berlin",
+    CH: "Europe/Berlin",
+    AE: "Asia/Dubai",
+    SG: "Asia/Singapore",
+    JP: "Asia/Tokyo",
+    AU: "Australia/Sydney",
+    IN: "Asia/Kolkata",
+};
 
 export function inferLeadTimezone(lead) {
     const explicit = lead?.metadata?.timezone || lead?.segment_attributes?.timezone || lead?.timezone;
@@ -23,6 +44,7 @@ export function inferLeadTimezone(lead) {
         lead?.state,
         lead?.country,
         lead?.segment_attributes?.city,
+        lead?.segment_attributes?.state,
         lead?.segment_attributes?.location,
         lead?.segment_attributes?.country,
         lead?.company,
@@ -30,6 +52,8 @@ export function inferLeadTimezone(lead) {
     for (const [pattern, tz] of CITY_TIMEZONES) {
         if (pattern.test(blob)) return tz;
     }
+    const iso = String(lead?.phone_country || lead?.country || lead?.segment_attributes?.country || "").trim().toUpperCase();
+    if (PHONE_COUNTRY_TIMEZONES[iso]) return PHONE_COUNTRY_TIMEZONES[iso];
     return "Asia/Kolkata";
 }
 

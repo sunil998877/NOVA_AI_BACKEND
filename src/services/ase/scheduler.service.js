@@ -308,6 +308,7 @@ class AseScheduler {
         const dispatchGate = await applyOperatingModeGate(workingLead, action, {
             approved: Boolean(options.approved),
             manual: Boolean(options.manual),
+            skipTiming,
         });
         if (!dispatchGate.allowed) {
             const failures = dispatchGate.risk?.compliance?.failures || [];

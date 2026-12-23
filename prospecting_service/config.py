@@ -1,5 +1,30 @@
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+SERVICE_ROOT = Path(__file__).resolve().parent
+BACKEND_ROOT = SERVICE_ROOT.parent
+
+
+def _load_backend_env() -> None:
+    env_path = BACKEND_ROOT / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key and key not in os.environ:
+                os.environ[key] = val
+    except OSError:
+        return
+
+
+_load_backend_env()
 
 
 @dataclass(frozen=True)

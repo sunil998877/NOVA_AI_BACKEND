@@ -301,7 +301,25 @@ Rules: under 120 words; plain text; greet "Hi ${formatFirstName(lead.first_name 
 Return JSON: {"text": "...", "needsHumanInput": ["..."], "usedFacts": ["..."]}`;
 }
 
-export async function generateReplyDraft({ lead, inbound, classification, seller, research, history, client = null }) {
+function formatMeetingSlotLabel(iso, timezone = "Asia/Kolkata") {
+    if (!iso) return "";
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    try {
+        return new Intl.DateTimeFormat("en-IN", {
+            timeZone: timezone || "Asia/Kolkata",
+            weekday: "short",
+            day: "numeric",
+            month: "short",
+            hour: "numeric",
+            minute: "2-digit",
+        }).format(d);
+    } catch {
+        return d.toISOString();
+    }
+}
+
+export async function generateReplyDraft({ lead, inbound, classification, meeting = null, seller, research, history, client = null }) {
     const intent = classification.intent;
     const flags = classification.reviewFlags || [];
     const subject = replySubject(inbound.subject);
@@ -331,6 +349,51 @@ export async function generateReplyDraft({ lead, inbound, classification, seller
     let needsHumanInput = [];
     let usedFacts = [];
     let method = "template";
+
+    const meetingStatus = String(meeting?.status || "").toUpperCase();
+    const meetingErr = String(meeting?.last_error || "");
+    if (meeting && meetingStatus === "BOOKING_FAILED" && /REP_UNAVAILABLE|busy/i.test(meetingErr)) {
+        const slotLabel = formatMeetingSlotLabel(meeting.preferred_start || meeting.start_at, meeting.timezone || "Asia/Kolkata");
+        const greeting = `Hi ${formatFirstName(firstName)},`;
+        const line = slotLabel
+            ? `Thanks for getting back to us! Unfortunately, ${slotLabel} (${meeting.timezone || "Asia/Kolkata"}) is already booked on our calendar.`
+            : "Thanks for getting back to us! Unfortunately, the time you requested is already booked on our calendar.";
+        const ask = "Could you please share another day or two time slots that work for you? I'll send over the calendar invite right away.";
+        text = attachCleanSignature(`${greeting}\n\n${line}\n\n${ask}`, seller);
+        method = "calendar_conflict";
+        const guardIssues = guardReplyDraft({ subject, text }, context).filter((code) => code !== "UNSUPPORTED_NUMBER");
+        return {
+            subject,
+            text,
+            html: textToHtml(text),
+            method,
+            needsHumanInput,
+            guardIssues,
+            grounding: { ...grounding, meetingStatus, usedFacts },
+        };
+    }
+
+    if (meeting && (meetingStatus === "MEETING_BOOKED" || meetingStatus === "BOOKED")) {
+        const slotLabel = formatMeetingSlotLabel(meeting.start_at || meeting.preferred_start, meeting.timezone || "Asia/Kolkata");
+        const joinLink = meeting.confirmation?.meetLink || meeting.calendar_event_link || "";
+        const greeting = `Hi ${formatFirstName(firstName)},`;
+        const line = slotLabel
+            ? `Your meeting is confirmed for ${slotLabel} (${meeting.timezone || "Asia/Kolkata"}).`
+            : "Your meeting is confirmed on our calendar.";
+        const linkLabel = /zoom\.us/i.test(joinLink) ? "Join Zoom Meeting" : "Join link";
+        const linkLine = joinLink ? `\n\n${linkLabel}: ${joinLink}` : "";
+        text = attachCleanSignature(`${greeting}\n\n${line} A calendar invite has been sent to your email.${linkLine}`, seller);
+        method = "calendar_booked";
+        return {
+            subject,
+            text,
+            html: textToHtml(text),
+            method,
+            needsHumanInput,
+            guardIssues: [],
+            grounding: { ...grounding, meetingStatus, usedFacts },
+        };
+    }
 
     if (client && isSellbirdEnabled()) {
         try {

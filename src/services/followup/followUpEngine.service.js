@@ -273,40 +273,43 @@ export const followUpEngine = {
             status: "active",
         });
 
+        const preparedSteps = await Promise.all(
+            steps.map(async (step) => {
+                const stepNum = Number(step.stepNumber || step.step_number);
+                const dayOffset = Number(step.dayOffset !== undefined ? step.dayOffset : step.day_offset);
+                const threadMode = step.threadMode || step.thread_mode || (stepNum === 1 || stepNum === 5 ? "REPLY_THREAD" : "NEW_THREAD");
+                const scheduledAt = calculateScheduledDate(initialSentAt, dayOffset, {
+                    ...sequence,
+                    timezone: sequence.timezone || env.callingTimezone,
+                });
+                const content = await followUpContentService.generateStepContent(stepNum, lead, {
+                    subject: initialSubject,
+                    messageId: initialMessageId,
+                    senderName: initialContext.senderName,
+                    research: initialContext.research,
+                });
+                const inReplyTo = threadMode === "REPLY_THREAD" ? initialMessageId : null;
+                return { stepNum, dayOffset, threadMode, scheduledAt, content, inReplyTo };
+            })
+        );
+
         const createdTasks = [];
-        for (const step of steps) {
-            const stepNum = Number(step.stepNumber || step.step_number);
-            const dayOffset = Number(step.dayOffset !== undefined ? step.dayOffset : step.day_offset);
-            const threadMode = step.threadMode || step.thread_mode || (stepNum === 1 || stepNum === 5 ? "REPLY_THREAD" : "NEW_THREAD");
-
-            const scheduledAt = calculateScheduledDate(initialSentAt, dayOffset, {
-                ...sequence,
-                timezone: sequence.timezone || env.callingTimezone,
-            });
-            const content = await followUpContentService.generateStepContent(stepNum, lead, {
-                subject: initialSubject,
-                messageId: initialMessageId,
-                senderName: initialContext.senderName,
-                research: initialContext.research,
-            });
-
-            const inReplyTo = threadMode === "REPLY_THREAD" ? initialMessageId : null;
-
+        for (const item of preparedSteps) {
             const task = await FollowUpTask.create({
                 organization_id: orgId,
                 enrollment_id: enrollment.id,
                 lead_id: lead.id,
                 sequence_id: sequence.id,
-                step_number: stepNum,
-                day_offset: dayOffset,
-                scheduled_at: scheduledAt,
+                step_number: item.stepNum,
+                day_offset: item.dayOffset,
+                scheduled_at: item.scheduledAt,
                 status: "SCHEDULED",
-                thread_mode: threadMode,
-                in_reply_to: inReplyTo,
-                subject: content.subject,
-                body_text: content.text,
-                body_html: content.html,
-                video_concept: content.videoConcept,
+                thread_mode: item.threadMode,
+                in_reply_to: item.inReplyTo,
+                subject: item.content.subject,
+                body_text: item.content.text,
+                body_html: item.content.html,
+                video_concept: item.content.videoConcept,
             });
             createdTasks.push(task);
         }

@@ -282,6 +282,13 @@ export const leadStats = asyncHandler(async (req, res) => {
     });
 });
 
+export const getLeadEmailPerformance = asyncHandler(async (req, res) => {
+    const orgId = Number(req.user.organization_id || 1);
+    const days = Number(req.query.days || 7);
+    const data = await Lead.getEmailPerformance(orgId, days);
+    return res.status(200).json({ data });
+});
+
 export const deleteLead = asyncHandler(async (req, res) => {
     const orgId = Number(req.user.organization_id || 1);
     const ok = await Lead.deleteById(req.params.id, orgId);
@@ -290,11 +297,8 @@ export const deleteLead = asyncHandler(async (req, res) => {
 });
 
 export const getApiCaptureConfig = asyncHandler(async (req, res) => {
-    const credential = await describeLeadApiKey();
-    const organizationId = Number(req.user.organization_id || credential.organizationId || 1);
-    if (credential.organizationId !== organizationId) {
-        return res.status(403).json({ error: "Lead API credentials belong to a different organization" });
-    }
+    const organizationId = Number(req.user.organization_id || 1);
+    const credential = await describeLeadApiKey(organizationId);
     return res.status(200).json({
         data: {
             apiKey: credential.apiKey,
@@ -316,12 +320,11 @@ export const getApiCaptureConfig = asyncHandler(async (req, res) => {
 });
 
 export const rotateApiCaptureKey = asyncHandler(async (req, res) => {
-    const credential = await describeLeadApiKey();
     const organizationId = Number(req.user.organization_id || 0);
-    if (!organizationId || credential.organizationId !== organizationId) {
-        return res.status(403).json({ error: "Only the API key organization can rotate this key" });
+    if (!organizationId) {
+        return res.status(403).json({ error: "Only an organization member can rotate this key" });
     }
-    const rotated = await rotateLeadApiKey();
+    const rotated = await rotateLeadApiKey(organizationId);
     return res.status(200).json({
         data: {
             apiKey: rotated.apiKey,

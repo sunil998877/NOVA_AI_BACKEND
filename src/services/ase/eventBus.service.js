@@ -31,8 +31,8 @@ class EventBusService extends EventEmitter {
 
     createEnvelope(eventType, options = {}) {
         const {
-            organizationId = 1,
-            organization_id = 1,
+            organizationId,
+            organization_id,
             leadId = null,
             lead_id = null,
             channel = "SYSTEM",
@@ -47,7 +47,7 @@ class EventBusService extends EventEmitter {
         const eventId = `evt_${uuidv4().replace(/-/g, "").slice(0, 16)}`;
         const resolvedCorrelationId = correlationId || correlation_id || `corr_${uuidv4().replace(/-/g, "").slice(0, 16)}`;
         const timestamp = new Date().toISOString();
-        const effectiveOrgId = Number(organizationId || organization_id || 1);
+        const effectiveOrgId = Number(organizationId ?? organization_id ?? 1) || 1;
         const effectiveLeadId = leadId ? Number(leadId) : (lead_id ? Number(lead_id) : null);
 
         return {

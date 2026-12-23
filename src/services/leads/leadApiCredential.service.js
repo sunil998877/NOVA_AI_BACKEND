@@ -42,39 +42,71 @@ async function readSettings(orgId) {
 }
 
 export async function verifyLeadApiKey(apiKey) {
-    const organizationId = leadApiOrganizationId();
+    const defaultOrgId = leadApiOrganizationId();
     if (!apiKey) {
         return { ok: false, status: 401, error: "API key is required" };
     }
 
-    const settings = await readSettings(organizationId);
-    const stored = settings.leadApiKey?.hash || "";
+    const defaultSettings = await readSettings(defaultOrgId);
+    const defaultStored = defaultSettings.leadApiKey?.hash || "";
 
-    if (stored) {
-        if (!verifyHash(apiKey, stored)) {
-            return { ok: false, status: 401, error: "Invalid API key" };
-        }
-    } else if (!env.leadsApiKey) {
-        return { ok: false, status: 503, error: "Lead API key is not configured on the server" };
-    } else if (!safeEqual(apiKey, env.leadsApiKey)) {
-        return { ok: false, status: 401, error: "Invalid API key" };
+    if (defaultStored && verifyHash(apiKey, defaultStored)) {
+        return {
+            ok: true,
+            organizationId: defaultOrgId,
+            userId: env.leadsApiUserId || "1",
+            apiKeyPrefix: defaultSettings.leadApiKey?.prefix || String(apiKey).slice(0, 8),
+            keyStoredAsHash: true,
+        };
     }
 
-    return {
-        ok: true,
-        organizationId,
-        userId: env.leadsApiUserId || "1",
-        apiKeyPrefix: settings.leadApiKey?.prefix || String(env.leadsApiKey || "").slice(0, 4),
-        keyStoredAsHash: Boolean(stored),
-    };
+    if (!defaultStored && env.leadsApiKey && safeEqual(apiKey, env.leadsApiKey)) {
+        return {
+            ok: true,
+            organizationId: defaultOrgId,
+            userId: env.leadsApiUserId || "1",
+            apiKeyPrefix: String(env.leadsApiKey || "").slice(0, 4),
+            keyStoredAsHash: false,
+        };
+    }
+
+    const prefix = String(apiKey).slice(0, 8);
+    if (prefix) {
+        const orgRows = await query(
+            "SELECT id, settings FROM organizations WHERE id != ? AND settings IS NOT NULL",
+            [defaultOrgId]
+        ).catch(() => []);
+        for (const row of orgRows) {
+            let parsed = row.settings;
+            if (typeof parsed === "string") {
+                try { parsed = JSON.parse(parsed); } catch { parsed = null; }
+            }
+            const hash = parsed?.leadApiKey?.hash || "";
+            if (hash && (!parsed?.leadApiKey?.prefix || parsed.leadApiKey.prefix === prefix) && verifyHash(apiKey, hash)) {
+                return {
+                    ok: true,
+                    organizationId: Number(row.id),
+                    userId: env.leadsApiUserId || "1",
+                    apiKeyPrefix: parsed.leadApiKey?.prefix || prefix,
+                    keyStoredAsHash: true,
+                };
+            }
+        }
+    }
+
+    if (!defaultStored && !env.leadsApiKey) {
+        return { ok: false, status: 503, error: "Lead API key is not configured on the server" };
+    }
+    return { ok: false, status: 401, error: "Invalid API key" };
 }
 
-export async function describeLeadApiKey() {
-    const organizationId = leadApiOrganizationId();
+export async function describeLeadApiKey(targetOrgId = null) {
+    const defaultOrgId = leadApiOrganizationId();
+    const organizationId = Number(targetOrgId || defaultOrgId);
     const settings = await readSettings(organizationId);
     const stored = settings.leadApiKey || null;
     const hashed = Boolean(stored?.hash);
-    const envKey = env.leadsApiKey || "";
+    const envKey = organizationId === defaultOrgId ? (env.leadsApiKey || "") : "";
     return {
         organizationId,
         apiKey: hashed ? null : envKey || null,
@@ -86,8 +118,8 @@ export async function describeLeadApiKey() {
     };
 }
 
-export async function rotateLeadApiKey() {
-    const organizationId = leadApiOrganizationId();
+export async function rotateLeadApiKey(targetOrgId = null) {
+    const organizationId = Number(targetOrgId || leadApiOrganizationId());
     const plaintext = `ase_${crypto.randomBytes(24).toString("hex")}`;
     const settings = await readSettings(organizationId);
     const prefix = plaintext.slice(0, 8);

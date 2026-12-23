@@ -1,4 +1,4 @@
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import path from "path";
 import { fileURLToPath } from "url";
 import { env } from "../../config/env.js";
@@ -40,11 +40,30 @@ async function isHealthy() {
     }
 }
 
+let resolvedPython = null;
+function getPythonBin() {
+    if (resolvedPython) return resolvedPython;
+    const candidates = process.env.PYTHON_BIN
+        ? [process.env.PYTHON_BIN]
+        : (process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]);
+    for (const bin of candidates) {
+        try {
+            const res = spawnSync(bin, ["--version"], { stdio: "ignore", windowsHide: true });
+            if (res && res.status === 0) {
+                resolvedPython = bin;
+                return bin;
+            }
+        } catch {}
+    }
+    resolvedPython = process.platform === "win32" ? "python" : "python3";
+    return resolvedPython;
+}
+
 function startChild() {
     if (child || shuttingDown || !isManaged()) return;
     const port = new URL(serviceBase()).port || "8093";
     const args = ["-m", "uvicorn", "sellbird_service.app:app", "--host", "127.0.0.1", "--port", port];
-    child = spawn("python", args, { cwd: backendRoot, stdio: "inherit", windowsHide: true });
+    child = spawn(getPythonBin(), args, { cwd: backendRoot, stdio: "inherit", windowsHide: true });
     child.on("error", (error) => {
         console.error("Sellbird service failed to start:", error.message);
         child = null;

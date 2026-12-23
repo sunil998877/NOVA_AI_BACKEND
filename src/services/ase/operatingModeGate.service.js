@@ -28,14 +28,24 @@ export async function applyOperatingModeGate(lead, action, options = {}) {
 
     if (act === "EMAIL" && !options.approved && !options.manual) {
         const draft = options.draft || outreachDraftFromLead(lead) || {};
+        const enforceSendingHours = options.skipTiming ? false : options.enforceSendingHours !== false;
         const evaluation = await evaluateOutboundEmailApproval({
             lead,
             draft,
             mode,
             emailApprovalMode: options.emailApprovalMode || null,
             context: options.riskContext || {},
-            options: { cadence: false, bypassCooldown: Boolean(options.bypassCooldown) },
+            options: {
+                cadence: false,
+                bypassCooldown: Boolean(options.bypassCooldown || options.skipTiming),
+                enforceSendingHours,
+            },
         });
+
+        const failures = evaluation?.compliance?.failures || [];
+        const onlyOutsideHours = evaluation.blocked
+            && failures.length > 0
+            && failures.every((f) => f?.code === "OUTSIDE_SENDING_HOURS");
 
         await recordEmailApprovalDecision({
             organizationId: orgId,
@@ -43,7 +53,7 @@ export async function applyOperatingModeGate(lead, action, options = {}) {
             evaluation,
             previousStatus: null,
             extra: { source: options.source || "scheduler" },
-            createApprovalRow: evaluation.canAutoSend || evaluation.blocked,
+            createApprovalRow: (evaluation.canAutoSend || evaluation.blocked) && !onlyOutsideHours,
         }).catch(() => {});
 
         if (evaluation.blocked) {
@@ -61,7 +71,11 @@ export async function applyOperatingModeGate(lead, action, options = {}) {
         }
 
         if (evaluation.canAutoSend) {
-            const preSend = await revalidateBeforeSend(lead, draft, { organizationId: orgId });
+            const preSend = await revalidateBeforeSend(lead, draft, {
+                organizationId: orgId,
+                enforceSendingHours,
+                bypassCooldown: Boolean(options.bypassCooldown || options.skipTiming),
+            });
             if (!preSend.passed) {
                 return {
                     allowed: false,

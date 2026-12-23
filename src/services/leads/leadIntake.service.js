@@ -166,8 +166,19 @@ export function normalizeLead(raw = {}, options = {}) {
         email_consent: emailConsent,
         voice_consent: voiceConsent,
         whatsapp_consent: whatsappConsent,
-        segment_attributes: raw.segmentAttributes || raw.segment_attributes || {},
-        metadata: raw.metadata && typeof raw.metadata === "object" ? raw.metadata : {},
+        segment_attributes: {
+            ...(clean(raw.location, 160) ? { location: clean(raw.location, 160) } : {}),
+            ...(clean(raw.city, 120) ? { city: clean(raw.city, 120) } : {}),
+            ...(clean(raw.state, 120) ? { state: clean(raw.state, 120) } : {}),
+            ...(clean(raw.country || options.defaultCountry, 120) ? { country: clean(raw.country || options.defaultCountry, 120) } : {}),
+            ...(clean(raw.timezone, 80) ? { timezone: clean(raw.timezone, 80) } : {}),
+            ...(raw.segmentAttributes && typeof raw.segmentAttributes === "object" ? raw.segmentAttributes : {}),
+            ...(raw.segment_attributes && typeof raw.segment_attributes === "object" ? raw.segment_attributes : {}),
+        },
+        metadata: {
+            ...(clean(raw.timezone, 80) ? { timezone: clean(raw.timezone, 80) } : {}),
+            ...(raw.metadata && typeof raw.metadata === "object" ? raw.metadata : {}),
+        },
     };
 }
 

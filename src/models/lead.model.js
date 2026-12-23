@@ -308,6 +308,129 @@ export const Lead = {
         return { openedLeads, sentLeads, openRate };
     },
 
+    async getEmailPerformance(orgId, days = 7) {
+        const targetOrgId = Number(orgId);
+        const rangeDays = [7, 30, 90].includes(Number(days)) ? Number(days) : 7;
+
+        const sentCond = `(
+            (channel = 'EMAIL' AND event_type = 'FOLLOW_UP_SENT' AND status = 'COMPLETED')
+            OR (channel = 'EMAIL' AND event_type = 'AI_RESPONSE_SENT' AND status = 'SENT')
+            OR (channel = 'EMAIL' AND event_type = 'ActionCompleted' AND status = 'SUCCEEDED')
+        )`;
+        const failedCond = `(
+            channel = 'EMAIL' AND event_type IN ('AI_RESPONSE_FAILED', 'ActionFailed')
+        )`;
+        const openedCond = `(event_type = 'EMAIL_OPENED')`;
+
+        const [totalsRows, dailyRows, monthlyRows, leadCountRows] = await Promise.all([
+            query(
+                `SELECT
+                    SUM(CASE WHEN ${sentCond} THEN 1 ELSE 0 END) AS total_sent,
+                    SUM(CASE WHEN ${failedCond} THEN 1 ELSE 0 END) AS total_failed,
+                    SUM(CASE WHEN ${openedCond} THEN 1 ELSE 0 END) AS total_opened,
+                    COUNT(DISTINCT CASE WHEN ${openedCond} THEN lead_id ELSE NULL END) AS opened_leads
+                 FROM lead_events
+                 WHERE organization_id = ?`,
+                [targetOrgId]
+            ).catch(() => [{ total_sent: 0, total_failed: 0, total_opened: 0, opened_leads: 0 }]),
+            query(
+                `SELECT
+                    DATE(created_at) AS day_key,
+                    SUM(CASE WHEN ${sentCond} THEN 1 ELSE 0 END) AS sent,
+                    SUM(CASE WHEN ${openedCond} THEN 1 ELSE 0 END) AS opened
+                 FROM lead_events
+                 WHERE organization_id = ?
+                   AND created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+                   AND (${sentCond} OR ${openedCond})
+                 GROUP BY DATE(created_at)
+                 ORDER BY day_key ASC`,
+                [targetOrgId, rangeDays - 1]
+            ).catch(() => []),
+            query(
+                `SELECT
+                    DATE_FORMAT(created_at, '%Y-%m') AS month_key,
+                    SUM(CASE WHEN ${sentCond} THEN 1 ELSE 0 END) AS emails,
+                    SUM(CASE WHEN ${openedCond} THEN 1 ELSE 0 END) AS opened
+                 FROM lead_events
+                 WHERE organization_id = ?
+                   AND created_at >= DATE_SUB(CURDATE(), INTERVAL 11 MONTH)
+                   AND (${sentCond} OR ${openedCond})
+                 GROUP BY DATE_FORMAT(created_at, '%Y-%m')
+                 ORDER BY month_key ASC`,
+                [targetOrgId]
+            ).catch(() => []),
+            query(
+                `SELECT COUNT(*) AS total_leads FROM ${table} WHERE organization_id = ?`,
+                [targetOrgId]
+            ).catch(() => [{ total_leads: 0 }]),
+        ]);
+
+        const totalSent = Number(totalsRows[0]?.total_sent || 0);
+        const totalFailed = Number(totalsRows[0]?.total_failed || 0);
+        const opened = Number(totalsRows[0]?.opened_leads || 0);
+        const totalOpens = Number(totalsRows[0]?.total_opened || 0);
+        const delivered = Math.max(totalSent - totalFailed, opened);
+        const unopened = Math.max(delivered - opened, 0);
+        const openRate = delivered > 0 ? Math.min(100, Math.round((opened / delivered) * 1000) / 10) : 0;
+        const totalLeads = Number(leadCountRows[0]?.total_leads || 0);
+
+        const dailyMap = new Map();
+        for (const row of dailyRows) {
+            const key = row.day_key instanceof Date
+                ? row.day_key.toISOString().slice(0, 10)
+                : String(row.day_key).slice(0, 10);
+            dailyMap.set(key, {
+                sent: Number(row.sent || 0),
+                opened: Number(row.opened || 0),
+            });
+        }
+
+        const performanceData = [];
+        const now = new Date();
+        for (let i = rangeDays - 1; i >= 0; i--) {
+            const d = new Date(now);
+            d.setHours(0, 0, 0, 0);
+            d.setDate(d.getDate() - i);
+            const key = d.toISOString().slice(0, 10);
+            const label = rangeDays <= 7
+                ? d.toLocaleDateString("en-US", { weekday: "short" })
+                : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+            const bucket = dailyMap.get(key) || { sent: 0, opened: 0 };
+            performanceData.push({ day: label, date: key, sent: bucket.sent, opened: bucket.opened });
+        }
+
+        const monthlyMap = new Map();
+        for (const row of monthlyRows) {
+            monthlyMap.set(String(row.month_key), {
+                emails: Number(row.emails || 0),
+                opened: Number(row.opened || 0),
+            });
+        }
+
+        const monthlyData = [];
+        for (let i = 5; i >= 0; i--) {
+            const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+            const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+            const label = d.toLocaleDateString("en-US", { month: "short" });
+            const bucket = monthlyMap.get(key) || { emails: 0, opened: 0 };
+            monthlyData.push({ month: label, emails: bucket.emails, opened: bucket.opened });
+        }
+
+        return {
+            total: totalSent,
+            delivered,
+            failed: totalFailed,
+            opened,
+            totalOpens,
+            unopened,
+            openRate,
+            totalLeads,
+            days: rangeDays,
+            performanceData,
+            monthlyData,
+        };
+    },
+
     async findDueForAction(limit = 20, now = new Date()) {
         const take = Number(limit) || 20;
         const rows = await query(
