@@ -77,6 +77,7 @@ export const AseApproval = {
                     a.requested_at, a.reviewed_by, a.reviewed_at, a.created_at, a.updated_at,
                     l.name AS lead_name, l.email AS lead_email, l.company AS lead_company,
                     l.phone AS lead_phone, l.priority AS lead_priority, l.status AS lead_status,
+                    l.source AS lead_source,
                     l.next_action AS lead_next_action, l.next_action_time AS lead_next_action_time,
                     l.metadata AS lead_metadata
              FROM ${table} a
@@ -104,6 +105,7 @@ export const AseApproval = {
                 phone: row.lead_phone || null,
                 priority: row.lead_priority != null ? Number(row.lead_priority) : null,
                 status: row.lead_status || null,
+                source: row.lead_source || (meta?.prospecting_source ? "SELLBIRD_PROSPECTING" : null),
                 next_action: row.lead_next_action || null,
                 next_action_time: row.lead_next_action_time || null,
             };

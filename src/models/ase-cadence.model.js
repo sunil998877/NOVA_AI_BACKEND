@@ -416,7 +416,7 @@ export const CadenceStep = {
             `SELECT s.id, s.organization_id, s.enrollment_id, s.lead_id, s.step_key, s.action, s.purpose, s.status, s.channel_state,
                     s.due_at, s.decided_by, s.decision_reason, s.call_id, s.attempts, s.executed_at, s.completed_at, s.created_at, s.updated_at,
                     e.status AS enrollment_status, e.stage AS enrollment_stage, e.call_attempts, e.email_attempts, e.latest_outcome,
-                    l.name AS lead_name, l.company AS lead_company, l.email AS lead_email
+                    l.name AS lead_name, l.company AS lead_company, l.email AS lead_email, l.source AS lead_source
              FROM ${stepTable} s
              JOIN ${enrollmentTable} e ON e.id = s.enrollment_id
              LEFT JOIN leads l ON l.id = s.lead_id AND l.organization_id = s.organization_id

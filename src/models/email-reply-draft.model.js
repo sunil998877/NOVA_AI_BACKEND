@@ -78,7 +78,7 @@ export const EmailReplyDraft = {
         }
         params.push(Math.min(Math.max(Number(limit) || 50, 1), 200), Math.max(Number(offset) || 0, 0));
         const rows = await query(
-            `SELECT d.*, l.name AS lead_name, l.email AS lead_email, l.company AS lead_company,
+            `SELECT d.*, l.name AS lead_name, l.email AS lead_email, l.company AS lead_company, l.source AS lead_source,
                     i.subject AS inbound_subject, i.body_text AS inbound_body, i.received_at AS inbound_received_at,
                     i.from_email AS inbound_from, i.review_flags AS inbound_review_flags
              FROM ${table} d

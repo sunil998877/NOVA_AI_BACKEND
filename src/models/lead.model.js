@@ -80,8 +80,25 @@ export function buildLeadWhere(orgId, filters = {}) {
     const q = String(filters.q || "").trim();
 
     if (source) {
-        where.push("l.source = ?");
-        params.push(source);
+        const sources = source
+            .split(",")
+            .map((s) => s.trim())
+            .filter(Boolean);
+        const includesSellbird = sources.some((s) => s.toUpperCase() === "SELLBIRD_PROSPECTING");
+        if (sources.length === 1 && !includesSellbird) {
+            where.push("l.source = ?");
+            params.push(sources[0]);
+        } else if (sources.length >= 1) {
+            const placeholders = sources.map(() => "?").join(", ");
+            if (includesSellbird) {
+                where.push(
+                    `(l.source IN (${placeholders}) OR JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.prospecting_source')) = 'sellbird_prospecting')`
+                );
+            } else {
+                where.push(`l.source IN (${placeholders})`);
+            }
+            params.push(...sources);
+        }
     }
     if (status) {
         where.push("l.status = ?");

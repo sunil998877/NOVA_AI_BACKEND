@@ -190,7 +190,7 @@ export const listReplies = asyncHandler(async (req, res) => {
 
     const rows = await query(
         `SELECT le.id, le.lead_id, le.event_type, le.status, le.payload, le.created_at AS createdAt,
-                l.name AS lead_name, l.email AS lead_email, l.company AS lead_company,
+                l.name AS lead_name, l.email AS lead_email, l.company AS lead_company, l.source AS lead_source,
                 fe.id AS enrollment_id, fe.status AS sequence_status, fe.reply_outcome
          FROM lead_events le
          LEFT JOIN leads l ON l.id = le.lead_id
