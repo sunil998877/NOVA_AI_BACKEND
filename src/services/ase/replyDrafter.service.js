@@ -155,7 +155,8 @@ export function guardReplyDraft({ subject = "", text = "" } = {}, context = {}) 
 
     const allowed = allowedSourceText(context);
     const allowedNumbers = new Set(numberTokens(allowed).map(normalizeNumber));
-    const unsupportedNumbers = numberTokens(body).filter((token) => {
+    const bodyWithoutListNumbers = String(body || "").replace(/^\s*\d+[.)]\s+/gm, "");
+    const unsupportedNumbers = numberTokens(bodyWithoutListNumbers).filter((token) => {
         const norm = normalizeNumber(token);
         if (allowedNumbers.has(norm)) return false;
         return !allowed.replace(/[\s,]/g, "").includes(norm);

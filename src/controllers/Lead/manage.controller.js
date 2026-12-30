@@ -41,6 +41,7 @@ export const listLeads = asyncHandler(async (req, res) => {
     const { items, total } = await Lead.list(orgId, {
         q: String(req.query.q || ""),
         source: String(req.query.source || ""),
+        sourceGroup: String(req.query.sourceGroup || ""),
         status: String(req.query.status || ""),
         health: String(req.query.health || ""),
         min_priority: req.query.min_priority !== undefined && req.query.min_priority !== "" ? Number(req.query.min_priority) : null,
@@ -263,11 +264,12 @@ export const updateLead = asyncHandler(async (req, res) => {
 
 export const leadStats = asyncHandler(async (req, res) => {
     const orgId = Number(req.user.organization_id || 1);
+    const sourceGroup = String(req.query.sourceGroup || "all").trim().toLowerCase();
     const [byStatus, bySource, callbackStats, emailStats] = await Promise.all([
-        Lead.countByStatus(orgId),
+        Lead.countByStatus(orgId, { sourceGroup }),
         Lead.countBySource(orgId),
         Callback.countStats(orgId),
-        Lead.countEmailOpens(orgId),
+        Lead.countEmailOpens(orgId, { sourceGroup }),
     ]);
     const total = Object.values(byStatus).reduce((a, b) => a + b, 0);
 
@@ -285,7 +287,8 @@ export const leadStats = asyncHandler(async (req, res) => {
 export const getLeadEmailPerformance = asyncHandler(async (req, res) => {
     const orgId = Number(req.user.organization_id || 1);
     const days = Number(req.query.days || 7);
-    const data = await Lead.getEmailPerformance(orgId, days);
+    const sourceGroup = String(req.query.sourceGroup || "all").trim().toLowerCase();
+    const data = await Lead.getEmailPerformance(orgId, days, { sourceGroup });
     return res.status(200).json({ data });
 });
 

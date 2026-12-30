@@ -132,7 +132,7 @@ export const Callback = {
         const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
         const rows = await query(
             `SELECT c.*, l.name as lead_name, l.email as lead_email, l.phone as lead_phone, l.company as lead_company,
-                    l.priority as priority, l.health as lead_health, l.status as lead_status
+                    l.priority as priority, l.health as lead_health, l.status as lead_status, l.source as lead_source
              FROM ${table} c
              LEFT JOIN leads l ON c.lead_id = l.id
              WHERE c.status NOT IN ('COMPLETED', 'CANCELLED', 'CANCELED') AND c.due_at < NOW()
