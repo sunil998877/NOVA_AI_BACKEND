@@ -79,6 +79,19 @@ export function buildLeadWhere(orgId, filters = {}) {
     const doNotContact = flagValue(filters.doNotContact ?? filters.do_not_contact);
     const q = String(filters.q || "").trim();
 
+    const sourceGroup = String(filters.sourceGroup || filters.source_group || "").trim().toLowerCase();
+    const isSellbirdExpr = `(
+        UPPER(COALESCE(l.source, '')) = 'SELLBIRD_PROSPECTING'
+        OR UPPER(COALESCE(l.source, '')) LIKE '%SELLBIRD%'
+        OR LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.prospecting_source')), '')) = 'sellbird_prospecting'
+    )`;
+
+    if (sourceGroup === "sellbird") {
+        where.push(isSellbirdExpr);
+    } else if (sourceGroup === "ase") {
+        where.push(`NOT ${isSellbirdExpr}`);
+    }
+
     if (source) {
         const sources = source
             .split(",")
@@ -283,9 +296,21 @@ export const Lead = {
         return Number(rows[0]?.total || 0);
     },
 
-    async countByStatus(orgId) {
+    async countByStatus(orgId, { sourceGroup = "all" } = {}) {
+        const normalizedGroup = String(sourceGroup || "all").trim().toLowerCase();
+        const isSellbirdExpr = `(
+            UPPER(COALESCE(l.source, '')) = 'SELLBIRD_PROSPECTING'
+            OR UPPER(COALESCE(l.source, '')) LIKE '%SELLBIRD%'
+            OR LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.prospecting_source')), '')) = 'sellbird_prospecting'
+        )`;
+        const extraWhere =
+            normalizedGroup === "sellbird"
+                ? `AND ${isSellbirdExpr}`
+                : normalizedGroup === "ase"
+                    ? `AND NOT ${isSellbirdExpr}`
+                    : "";
         const rows = await query(
-            `SELECT status, COUNT(*) AS total FROM ${table} WHERE organization_id = ? GROUP BY status`,
+            `SELECT l.status, COUNT(*) AS total FROM ${table} l WHERE l.organization_id = ? ${extraWhere} GROUP BY l.status`,
             [orgId]
         );
         return Object.fromEntries(rows.map((r) => [r.status, Number(r.total)]));
@@ -299,22 +324,40 @@ export const Lead = {
         return Object.fromEntries(rows.map((r) => [r.source, Number(r.total)]));
     },
 
-    async countEmailOpens(orgId) {
+    async countEmailOpens(orgId, { sourceGroup = "all" } = {}) {
         const targetOrgId = Number(orgId);
+        const normalizedGroup = String(sourceGroup || "all").trim().toLowerCase();
+        const isSellbirdExpr = `(
+            UPPER(COALESCE(l.source, '')) = 'SELLBIRD_PROSPECTING'
+            OR UPPER(COALESCE(l.source, '')) LIKE '%SELLBIRD%'
+            OR LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.prospecting_source')), '')) = 'sellbird_prospecting'
+        )`;
+        const eventJoin =
+            normalizedGroup === "sellbird" || normalizedGroup === "ase"
+                ? `INNER JOIN ${table} l ON l.id = le.lead_id AND l.organization_id = le.organization_id`
+                : "";
+        const extraWhere =
+            normalizedGroup === "sellbird"
+                ? `AND ${isSellbirdExpr}`
+                : normalizedGroup === "ase"
+                    ? `AND NOT ${isSellbirdExpr}`
+                    : "";
         const [openedRows, sentRows] = await Promise.all([
             query(
-                `SELECT COUNT(DISTINCT lead_id) AS opened_leads
-                 FROM lead_events
-                 WHERE organization_id = ? AND event_type = 'EMAIL_OPENED'`,
+                `SELECT COUNT(DISTINCT le.lead_id) AS opened_leads
+                 FROM lead_events le
+                 ${eventJoin}
+                 WHERE le.organization_id = ? AND le.event_type = 'EMAIL_OPENED' ${extraWhere}`,
                 [targetOrgId]
             ).catch(() => [{ opened_leads: 0 }]),
             query(
                 `SELECT COUNT(*) AS sent_leads
-                 FROM ${table}
-                 WHERE organization_id = ?
+                 FROM ${table} l
+                 WHERE l.organization_id = ?
+                   ${extraWhere}
                    AND (
-                       COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(attempt_counters, '$.email')) AS UNSIGNED), 0) > 0
-                       OR JSON_EXTRACT(metadata, '$.outreach_email.sent_at') IS NOT NULL
+                       COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(l.attempt_counters, '$.email')) AS UNSIGNED), 0) > 0
+                       OR JSON_EXTRACT(l.metadata, '$.outreach_email.sent_at') IS NOT NULL
                    )`,
                 [targetOrgId]
             ).catch(() => [{ sent_leads: 0 }]),
@@ -325,19 +368,43 @@ export const Lead = {
         return { openedLeads, sentLeads, openRate };
     },
 
-    async getEmailPerformance(orgId, days = 7) {
+    async getEmailPerformance(orgId, days = 7, { sourceGroup = "all" } = {}) {
         const targetOrgId = Number(orgId);
         const rangeDays = [7, 30, 90].includes(Number(days)) ? Number(days) : 7;
+        const normalizedGroup = String(sourceGroup || "all").trim().toLowerCase();
+
+        const isSellbirdExpr = `(
+            UPPER(COALESCE(l.source, '')) = 'SELLBIRD_PROSPECTING'
+            OR UPPER(COALESCE(l.source, '')) LIKE '%SELLBIRD%'
+            OR LOWER(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.metadata, '$.prospecting_source')), '')) = 'sellbird_prospecting'
+        )`;
+
+        const eventSourceJoin =
+            normalizedGroup === "sellbird" || normalizedGroup === "ase"
+                ? `INNER JOIN ${table} l ON l.id = le.lead_id AND l.organization_id = le.organization_id`
+                : "";
+        const eventSourceWhere =
+            normalizedGroup === "sellbird"
+                ? `AND ${isSellbirdExpr}`
+                : normalizedGroup === "ase"
+                    ? `AND NOT ${isSellbirdExpr}`
+                    : "";
+        const leadSourceWhere =
+            normalizedGroup === "sellbird"
+                ? `AND ${isSellbirdExpr}`
+                : normalizedGroup === "ase"
+                    ? `AND NOT ${isSellbirdExpr}`
+                    : "";
 
         const sentCond = `(
-            (channel = 'EMAIL' AND event_type = 'FOLLOW_UP_SENT' AND status = 'COMPLETED')
-            OR (channel = 'EMAIL' AND event_type = 'AI_RESPONSE_SENT' AND status = 'SENT')
-            OR (channel = 'EMAIL' AND event_type = 'ActionCompleted' AND status = 'SUCCEEDED')
+            (le.channel = 'EMAIL' AND le.event_type = 'FOLLOW_UP_SENT' AND le.status = 'COMPLETED')
+            OR (le.channel = 'EMAIL' AND le.event_type = 'AI_RESPONSE_SENT' AND le.status = 'SENT')
+            OR (le.channel = 'EMAIL' AND le.event_type = 'ActionCompleted' AND le.status = 'SUCCEEDED')
         )`;
         const failedCond = `(
-            channel = 'EMAIL' AND event_type IN ('AI_RESPONSE_FAILED', 'ActionFailed')
+            le.channel = 'EMAIL' AND le.event_type IN ('AI_RESPONSE_FAILED', 'ActionFailed')
         )`;
-        const openedCond = `(event_type = 'EMAIL_OPENED')`;
+        const openedCond = `(le.event_type = 'EMAIL_OPENED')`;
 
         const [totalsRows, dailyRows, monthlyRows, leadCountRows] = await Promise.all([
             query(
@@ -345,39 +412,48 @@ export const Lead = {
                     SUM(CASE WHEN ${sentCond} THEN 1 ELSE 0 END) AS total_sent,
                     SUM(CASE WHEN ${failedCond} THEN 1 ELSE 0 END) AS total_failed,
                     SUM(CASE WHEN ${openedCond} THEN 1 ELSE 0 END) AS total_opened,
-                    COUNT(DISTINCT CASE WHEN ${openedCond} THEN lead_id ELSE NULL END) AS opened_leads
-                 FROM lead_events
-                 WHERE organization_id = ?`,
+                    COUNT(DISTINCT CASE WHEN ${openedCond} THEN le.lead_id ELSE NULL END) AS opened_leads
+                 FROM lead_events le
+                 ${eventSourceJoin}
+                 WHERE le.organization_id = ?
+                 ${eventSourceWhere}`,
                 [targetOrgId]
             ).catch(() => [{ total_sent: 0, total_failed: 0, total_opened: 0, opened_leads: 0 }]),
             query(
                 `SELECT
-                    DATE(created_at) AS day_key,
+                    DATE(le.created_at) AS day_key,
                     SUM(CASE WHEN ${sentCond} THEN 1 ELSE 0 END) AS sent,
                     SUM(CASE WHEN ${openedCond} THEN 1 ELSE 0 END) AS opened
-                 FROM lead_events
-                 WHERE organization_id = ?
-                   AND created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
+                 FROM lead_events le
+                 ${eventSourceJoin}
+                 WHERE le.organization_id = ?
+                   AND le.created_at >= DATE_SUB(CURDATE(), INTERVAL ? DAY)
                    AND (${sentCond} OR ${openedCond})
-                 GROUP BY DATE(created_at)
+                   ${eventSourceWhere}
+                 GROUP BY DATE(le.created_at)
                  ORDER BY day_key ASC`,
                 [targetOrgId, rangeDays - 1]
             ).catch(() => []),
             query(
                 `SELECT
-                    DATE_FORMAT(created_at, '%Y-%m') AS month_key,
+                    DATE_FORMAT(le.created_at, '%Y-%m') AS month_key,
                     SUM(CASE WHEN ${sentCond} THEN 1 ELSE 0 END) AS emails,
                     SUM(CASE WHEN ${openedCond} THEN 1 ELSE 0 END) AS opened
-                 FROM lead_events
-                 WHERE organization_id = ?
-                   AND created_at >= DATE_SUB(CURDATE(), INTERVAL 11 MONTH)
+                 FROM lead_events le
+                 ${eventSourceJoin}
+                 WHERE le.organization_id = ?
+                   AND le.created_at >= DATE_SUB(CURDATE(), INTERVAL 11 MONTH)
                    AND (${sentCond} OR ${openedCond})
-                 GROUP BY DATE_FORMAT(created_at, '%Y-%m')
+                   ${eventSourceWhere}
+                 GROUP BY DATE_FORMAT(le.created_at, '%Y-%m')
                  ORDER BY month_key ASC`,
                 [targetOrgId]
             ).catch(() => []),
             query(
-                `SELECT COUNT(*) AS total_leads FROM ${table} WHERE organization_id = ?`,
+                `SELECT COUNT(*) AS total_leads
+                 FROM ${table} l
+                 WHERE l.organization_id = ?
+                 ${leadSourceWhere}`,
                 [targetOrgId]
             ).catch(() => [{ total_leads: 0 }]),
         ]);
@@ -391,10 +467,17 @@ export const Lead = {
         const openRate = delivered > 0 ? Math.min(100, Math.round((opened / delivered) * 1000) / 10) : 0;
         const totalLeads = Number(leadCountRows[0]?.total_leads || 0);
 
+        const formatLocalDateKey = (date) => {
+            const y = date.getFullYear();
+            const m = String(date.getMonth() + 1).padStart(2, "0");
+            const day = String(date.getDate()).padStart(2, "0");
+            return `${y}-${m}-${day}`;
+        };
+
         const dailyMap = new Map();
         for (const row of dailyRows) {
             const key = row.day_key instanceof Date
-                ? row.day_key.toISOString().slice(0, 10)
+                ? formatLocalDateKey(row.day_key)
                 : String(row.day_key).slice(0, 10);
             dailyMap.set(key, {
                 sent: Number(row.sent || 0),
@@ -408,7 +491,7 @@ export const Lead = {
             const d = new Date(now);
             d.setHours(0, 0, 0, 0);
             d.setDate(d.getDate() - i);
-            const key = d.toISOString().slice(0, 10);
+            const key = formatLocalDateKey(d);
             const label = rangeDays <= 7
                 ? d.toLocaleDateString("en-US", { weekday: "short" })
                 : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
