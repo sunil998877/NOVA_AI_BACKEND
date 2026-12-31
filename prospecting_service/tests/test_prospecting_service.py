@@ -24,6 +24,7 @@ from prospecting_service.modules.enrichment import enrich_contacts, infer_patter
 from prospecting_service.modules.http_safety import (
     normalize_domain,
     normalize_website_url,
+    safe_fetch_text,
     same_site_url,
     validate_public_url,
 )
@@ -98,6 +99,55 @@ def test_ssrf_and_domain_normalization(monkeypatch):
 
     monkeypatch.setattr(socket, "getaddrinfo", lambda host, port: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))])
     assert validate_public_url("https://rebind.example.org/") is False
+
+
+def test_safe_fetch_text_validates_redirects_and_caps_hops(monkeypatch):
+    import socket
+
+    def fake_getaddrinfo(host, port):
+        if host in ("internal.example.org", "localhost"):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://acme.example.org/":
+            return httpx.Response(301, headers={"Location": "https://www.acme.example.org/"})
+        if url == "https://www.acme.example.org/":
+            return httpx.Response(200, text="<html><title>Acme Corp</title><body>Welcome</body></html>")
+        if url == "https://ssrf.example.org/":
+            return httpx.Response(302, headers={"Location": "http://127.0.0.1/admin"})
+        if url == "https://rebind-hop.example.org/":
+            return httpx.Response(302, headers={"Location": "https://internal.example.org/secret"})
+        if url.startswith("https://loop.example.org/step"):
+            step = int(url.rsplit("step", 1)[1])
+            return httpx.Response(302, headers={"Location": f"https://loop.example.org/step{step + 1}"})
+        return httpx.Response(404)
+
+    async def _run():
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=True) as client:
+            status, body, final_url = await safe_fetch_text(client, "https://acme.example.org/")
+            assert status == 200
+            assert "Acme Corp" in body
+            assert final_url == "https://www.acme.example.org/"
+
+            status_ssrf, body_ssrf, final_ssrf = await safe_fetch_text(client, "https://ssrf.example.org/")
+            assert status_ssrf == 0
+            assert body_ssrf == ""
+            assert final_ssrf == "http://127.0.0.1/admin"
+
+            status_rebind, body_rebind, _ = await safe_fetch_text(client, "https://rebind-hop.example.org/")
+            assert status_rebind == 0
+            assert body_rebind == ""
+
+            status_loop, body_loop, _ = await safe_fetch_text(client, "https://loop.example.org/step0")
+            assert status_loop == 0
+            assert body_loop == ""
+
+    asyncio.run(_run())
 
 
 def test_junk_and_exclusion_filtering():

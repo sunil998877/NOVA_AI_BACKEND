@@ -493,7 +493,7 @@ export async function generateReplyDraft({
             originalGuardIssues = guardIssues;
             replacedHallucinatedNumbers = true;
             text = safeFallback.text;
-            needsHumanInput = safeFallback.needsHumanInput;
+            needsHumanInput = [...new Set([...needsHumanInput, ...(safeFallback.needsHumanInput || [])])];
             usedFacts = [];
             method = "template_safe_fallback";
             guardIssues = safeGuardIssues;

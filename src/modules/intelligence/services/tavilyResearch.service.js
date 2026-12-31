@@ -26,6 +26,26 @@ export function parseModelJson(raw) {
     return JSON5.parse(text);
 }
 
+const EXPECTED_REPORT_KEYS = [
+    "company_name",
+    "overview",
+    "industry",
+    "products",
+    "services",
+    "sources",
+    "confidence",
+];
+
+function isValidSynthesizedReport(parsed) {
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+    const presentKeys = EXPECTED_REPORT_KEYS.filter((k) => Object.prototype.hasOwnProperty.call(parsed, k));
+    if (presentKeys.length < 3) return false;
+    const hasOverview = typeof parsed.overview === "string" && parsed.overview.trim().length > 0 && parsed.overview.trim() !== "Not Found";
+    const hasOfferings = (Array.isArray(parsed.products) && parsed.products.length > 0)
+        || (Array.isArray(parsed.services) && parsed.services.length > 0);
+    return hasOverview || hasOfferings;
+}
+
 function normalizeStringArray(arr) {
     if (!Array.isArray(arr)) return [];
     return [...new Set(arr.map((v) => String(v || "").trim()).filter(Boolean))];
@@ -144,10 +164,11 @@ export async function analyzeWithOpenAi(client, { company, domain, evidencePages
                 responseFormat: { type: "json_object" },
                 messages,
             });
-            const parsed = parseModelJson(response?.choices?.[0]?.message?.content || "{}");
-            if (parsed && typeof parsed === "object") {
-                return normalizeStructuredReport(parsed, { company, domain, evidencePages });
+            const parsed = parseModelJson(response?.choices?.[0]?.message?.content || "");
+            if (!isValidSynthesizedReport(parsed)) {
+                throw new Error("Synthesized report missing expected fields");
             }
+            return normalizeStructuredReport(parsed, { company, domain, evidencePages });
         } catch (err) {
             if (attempt === 0) {
                 await new Promise((resolve) => setTimeout(resolve, 400));

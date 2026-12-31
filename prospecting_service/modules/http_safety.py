@@ -138,25 +138,50 @@ def looks_like_challenge(html: str, status_code: int = 200) -> bool:
     return False
 
 
+MAX_REDIRECTS = 5
+REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+
+
 async def safe_fetch_text(
     client: httpx.AsyncClient,
     url: str,
     *,
     max_bytes: int = MAX_HTML_BYTES,
     headers: dict | None = None,
+    max_redirects: int = MAX_REDIRECTS,
 ) -> tuple[int, str, str]:
-    if not validate_public_url(url):
-        return 0, "", url
+    current_url = url
+    if not validate_public_url(current_url):
+        return 0, "", current_url
     req_headers = {
         "User-Agent": USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     }
     if headers:
         req_headers.update(headers)
-    try:
-        resp = await client.get(url, headers=req_headers, follow_redirects=True)
-    except httpx.HTTPError:
-        return 0, "", url
+
+    resp: httpx.Response | None = None
+    for _ in range(max(0, int(max_redirects)) + 1):
+        try:
+            resp = await client.get(current_url, headers=req_headers, follow_redirects=False)
+        except httpx.HTTPError:
+            return 0, "", current_url
+
+        if resp.status_code in REDIRECT_STATUSES:
+            location = (resp.headers.get("location") or "").strip()
+            if not location:
+                return resp.status_code, "", str(resp.url)
+            next_url = urljoin(str(resp.url), location)
+            if not validate_public_url(next_url):
+                return 0, "", next_url
+            current_url = next_url
+            continue
+        break
+    else:
+        return 0, "", current_url
+
+    if resp is None:
+        return 0, "", current_url
     final_url = str(resp.url)
     if not validate_public_url(final_url):
         return 0, "", final_url

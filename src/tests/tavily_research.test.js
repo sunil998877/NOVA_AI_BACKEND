@@ -165,3 +165,74 @@ test("runTavilyCompanyResearch produces strict 20-field JSON schema and NOVA pro
         assert.ok(res.profile.sources.length >= 1);
     }
 });
+
+test("pickOfficialDomainFromCandidates rejects incidental substrings and ranks complete brand matches above partial matches", () => {
+    assert.equal(
+        tavilyProvider.pickOfficialDomainFromCandidates("AI", [
+            { url: "https://mail-train.com/", title: "Mail Train Newsletter", score: 0.95 },
+            { url: "https://open-ai.com/", title: "Open Platform", score: 0.9 },
+        ]),
+        ""
+    );
+    assert.equal(
+        tavilyProvider.pickOfficialDomainFromCandidates("Nova AI", [
+            { url: "https://mail-train.com/", title: "Mail Train AI Automation", score: 0.95 },
+            { url: "https://supernovahosting.com/", title: "Supernova Hosting", score: 0.9 },
+        ]),
+        ""
+    );
+    assert.equal(
+        tavilyProvider.pickOfficialDomainFromCandidates("Acme Cloud", [
+            { url: "https://cloudflare.com/", title: "Cloudflare - Web Performance & Security", score: 0.98 },
+            { url: "https://acme.com/", title: "Acme Cloud Enterprise Platform", score: 0.95 },
+            { url: "https://acmecloud.com/about", title: "About Acme Cloud", score: 0.7 },
+        ]),
+        "acmecloud.com"
+    );
+    assert.equal(
+        tavilyProvider.pickOfficialDomainFromCandidates("Manipal Payment", [
+            { url: "https://www.mpimanipal.com/", title: "Manipal Payment and Identity Solutions Ltd.", score: 0.85 },
+        ]),
+        "mpimanipal.com"
+    );
+    assert.equal(
+        tavilyProvider.pickOfficialDomainFromCandidates("HCL Technologies", [
+            { url: "https://www.hcltech.com/", title: "HCLTech | Supercharging Progress", score: 0.9 },
+        ]),
+        "hcltech.com"
+    );
+});
+
+test("analyzeWithOpenAi retries invalid report shapes and falls back to extracted report", async () => {
+    let calls = 0;
+    const fakeClient = {
+        chat: {
+            completions: {
+                create: async () => {
+                    calls += 1;
+                    return {
+                        choices: [{ message: { content: calls === 1 ? "[]" : JSON.stringify({ foo: "bar" }) } }],
+                    };
+                },
+            },
+        },
+    };
+    const report = await tavilyResearchService.analyzeWithOpenAi(fakeClient, {
+        company: "Acme Robotics",
+        domain: "acmerobotics.com",
+        evidencePages: [
+            {
+                url: "https://acmerobotics.com/about",
+                title: "Acme Robotics",
+                sourceType: "official_about",
+                publishedDate: null,
+                extractedText: "Acme Robotics manufactures autonomous warehouse fulfillment robots.",
+                snippet: "",
+                hasExtractedContent: true,
+            },
+        ],
+    });
+    assert.equal(calls, 2);
+    assert.ok(report.overview.includes("Acme Robotics manufactures autonomous warehouse fulfillment robots."));
+    assert.ok(report.missing_information.includes("OpenAI synthesis unavailable"));
+});
