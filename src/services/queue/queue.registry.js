@@ -1,6 +1,6 @@
 import { Queue, Worker } from "bullmq";
 import { createRedisConnection, isRedisConfigured } from "../../config/redis.js";
-import { DEFAULT_JOB_OPTIONS, QUEUE_CONCURRENCY, QUEUE_NAMES } from "./queue.constants.js";
+import { BULLMQ_QUEUE_PREFIX, DEFAULT_JOB_OPTIONS, QUEUE_CONCURRENCY, QUEUE_NAMES } from "./queue.constants.js";
 
 const queues = new Map();
 const workers = [];
@@ -24,6 +24,7 @@ export function getQueue(name) {
     if (!connection) return null;
     const queue = new Queue(name, {
         connection,
+        prefix: BULLMQ_QUEUE_PREFIX,
         defaultJobOptions: DEFAULT_JOB_OPTIONS,
     });
     queues.set(name, queue);
@@ -81,6 +82,7 @@ export function createQueueWorker(name, processor) {
     if (!connection) return null;
     const worker = new Worker(name, processor, {
         connection,
+        prefix: BULLMQ_QUEUE_PREFIX,
         concurrency: QUEUE_CONCURRENCY[name] || 2,
         lockDuration: 120000,
     });

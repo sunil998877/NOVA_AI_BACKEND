@@ -1,5 +1,30 @@
+import JSON5 from "json5";
 import { createChatCompletion, getOpenAiClient } from "../../../controllers/OpenAI/client.js";
 import { tavilyProvider } from "../providers/tavily.provider.js";
+
+export function parseModelJson(raw) {
+    let text = String(raw || "").trim();
+    if (!text) return {};
+    if (text.startsWith("```")) {
+        const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+        text = fenced ? fenced[1].trim() : text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "").trim();
+    }
+    try {
+        return JSON.parse(text);
+    } catch { }
+    const start = text.indexOf("{");
+    const end = text.lastIndexOf("}");
+    if (start !== -1 && end > start) {
+        const slice = text.slice(start, end + 1);
+        try {
+            return JSON.parse(slice);
+        } catch { }
+        try {
+            return JSON5.parse(slice);
+        } catch { }
+    }
+    return JSON5.parse(text);
+}
 
 function normalizeStringArray(arr) {
     if (!Array.isArray(arr)) return [];
@@ -93,29 +118,45 @@ export async function analyzeWithOpenAi(client, { company, domain, evidencePages
         ].filter(Boolean).join("\n"))
         .join("\n\n");
 
-    const response = await createChatCompletion(client, {
-        role: "research",
-        reasoningEffort: "low",
-        temperature: 0,
-        responseFormat: { type: "json_object" },
-        messages: [
-            {
-                role: "system",
-                content:
-                    "You are a strict B2B company intelligence analyst. Use ONLY the provided extracted source content. " +
-                    "Never invent employee counts, revenue, headquarters, founded year, customers, or tech stack. " +
-                    "If information is not supported by the sources, use null for employee_range/founded_year, [] for arrays, and 'Not Found' for strings, and list the missing fields in missing_information. " +
-                    "Clearly separate verified facts from AI-inferred potential_challenges and business_opportunities. Return valid JSON matching the exact schema.",
-            },
-            {
-                role: "user",
-                content: `Company: ${company}\nDomain: ${domain || "unknown"}\n\nSources:\n${corpus}\n\nReturn JSON with keys: company_name, domain, overview, industry, business_category, products, services, target_audience, business_model, headquarters, company_locations, employee_range, founded_year, technology_stack, recent_developments, potential_challenges, business_opportunities, decision_maker_roles, sources ([{title, url, source_type, supports, published_date}]), confidence ({overall, reason}), missing_information.`,
-            },
-        ],
-    });
+    const messages = [
+        {
+            role: "system",
+            content:
+                "You are a strict B2B company intelligence analyst. Use ONLY the provided extracted source content. " +
+                "Never invent employee counts, revenue, headquarters, founded year, customers, or tech stack. " +
+                "If information is not supported by the sources, use null for employee_range/founded_year, [] for arrays, and 'Not Found' for strings, and list the missing fields in missing_information. " +
+                "Clearly separate verified facts from AI-inferred potential_challenges and business_opportunities. " +
+                "Keep string fields concise and return raw JSON only without markdown fences.",
+        },
+        {
+            role: "user",
+            content: `Company: ${company}\nDomain: ${domain || "unknown"}\n\nSources:\n${corpus}\n\nReturn JSON with keys: company_name, domain, overview, industry, business_category, products, services, target_audience, business_model, headquarters, company_locations, employee_range, founded_year, technology_stack, recent_developments, potential_challenges, business_opportunities, decision_maker_roles, sources ([{title, url, source_type, supports, published_date}]), confidence ({overall, reason}), missing_information.`,
+        },
+    ];
 
-    const parsed = JSON.parse(response?.choices?.[0]?.message?.content || "{}");
-    return normalizeStructuredReport(parsed, { company, domain, evidencePages });
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+            const response = await createChatCompletion(client, {
+                role: "research",
+                reasoningEffort: "low",
+                temperature: 0,
+                maxTokens: 2500,
+                responseFormat: { type: "json_object" },
+                messages,
+            });
+            const parsed = parseModelJson(response?.choices?.[0]?.message?.content || "{}");
+            if (parsed && typeof parsed === "object") {
+                return normalizeStructuredReport(parsed, { company, domain, evidencePages });
+            }
+        } catch (err) {
+            if (attempt === 0) {
+                await new Promise((resolve) => setTimeout(resolve, 400));
+                continue;
+            }
+            console.warn("[TavilyResearch] AI synthesis failed, using extracted fallback report:", err.message);
+        }
+    }
+    return buildFallbackReport({ company, domain, evidencePages });
 }
 
 export async function runTavilyCompanyResearch({ company, domain = "" }, options = {}) {
