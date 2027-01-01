@@ -8,7 +8,7 @@ import { mergeTechnologies } from "../providers/techDetection.provider.js";
 import { fetchHiringSignals } from "../providers/hiring.provider.js";
 import { searchCompanyEvents } from "../providers/webSearch.provider.js";
 import { tavilyProvider } from "../providers/tavily.provider.js";
-import { tavilyResearchService } from "./tavilyResearch.service.js";
+import { tavilyResearchService, parseModelJson } from "./tavilyResearch.service.js";
 import { extractVerifiedFacts } from "./extraction.service.js";
 import { isSellbirdAiEnabled, isSellbirdResearchEnabled, researchViaSellbird, scoutScoreViaSellbird } from "../../../services/sellbird/sellbirdBridge.service.js";
 
@@ -310,7 +310,7 @@ Return JSON:
             },
         ],
     });
-    const parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
+    const parsed = parseModelJson(response.choices[0]?.message?.content || "{}");
     const industry = String(parsed.industry || context.industryHint || "").trim();
     const coreServices = String(parsed.coreServices || "").trim();
     let summary = String(parsed.summary || "").trim();
@@ -361,7 +361,7 @@ async function summarizeSiteWithOpenAi(context) {
             },
         ],
     });
-    const parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
+    const parsed = parseModelJson(response.choices[0]?.message?.content || "{}");
     const pick = (value) => String(value || "").trim().slice(0, 400);
     return {
         summary: pick(parsed.summary) || null,
@@ -414,7 +414,7 @@ async function suggestDomainsWithOpenAi(context) {
             },
         ],
     });
-    const parsed = JSON.parse(response.choices[0]?.message?.content || "{}");
+    const parsed = parseModelJson(response.choices[0]?.message?.content || "{}");
     return (Array.isArray(parsed.domains) ? parsed.domains : []).map(String).slice(0, 3);
 }
 
@@ -534,36 +534,66 @@ async function researchGrounded(context) {
     }
 }
 
+async function trySellbirdWebsiteResearch(context) {
+    if (!isSellbirdResearchEnabled() || !context.effectiveDomain) return null;
+    const sellbirdProfile = await researchViaSellbird({
+        companyName: context.effectiveCompany || "",
+        domain: context.effectiveDomain,
+        website: context.effectiveDomain,
+    });
+    if (!sellbirdProfile || !isUsableResearchProfile(sellbirdProfile)) return null;
+    if (!context.effectiveDomain && sellbirdProfile.domain) {
+        context.effectiveDomain = sellbirdProfile.domain;
+    }
+    const scoutEval = await scoutScoreViaSellbird({
+        company: {
+            name: context.effectiveCompany || sellbirdProfile.company || "",
+            domain: sellbirdProfile.domain || context.effectiveDomain || "",
+            website: sellbirdProfile.website || context.effectiveDomain || "",
+        },
+        signals: Array.isArray(sellbirdProfile.signals) ? sellbirdProfile.signals : [],
+        use_ai: false,
+    }).catch(() => null);
+    if (scoutEval?.ok) {
+        sellbirdProfile.sellbirdScout = {
+            score: scoutEval.score,
+            angle: scoutEval.angle || "",
+            reasons: scoutEval.reasons || [],
+        };
+    }
+    return sellbirdProfile;
+}
+
 async function researchUncached(context) {
-    if (isSellbirdResearchEnabled() && (context.effectiveDomain || context.effectiveCompany)) {
-        const sellbirdProfile = await researchViaSellbird({
-            companyName: context.effectiveCompany || "",
-            domain: context.effectiveDomain || "",
-            website: context.effectiveDomain || "",
-        });
-        if (sellbirdProfile && isUsableResearchProfile(sellbirdProfile)) {
-            if (!context.effectiveDomain && sellbirdProfile.domain) {
-                context.effectiveDomain = sellbirdProfile.domain;
+    const directSellbird = await trySellbirdWebsiteResearch(context);
+    if (directSellbird) return directSellbird;
+
+    if (!context.effectiveDomain && context.effectiveCompany && context.effectiveCompany !== "Unknown organization") {
+        if (tavilyProvider.isTavilyConfigured()) {
+            const tavilyDomain = await tavilyProvider.resolveOfficialDomain(context.effectiveCompany).catch(() => "");
+            if (tavilyDomain) {
+                context.effectiveDomain = tavilyDomain;
+                context.resolutionMethod = "tavily_official_domain";
             }
-            const scoutEval = await scoutScoreViaSellbird({
-                company: {
-                    name: context.effectiveCompany || sellbirdProfile.company || "",
-                    domain: sellbirdProfile.domain || context.effectiveDomain || "",
-                    website: sellbirdProfile.website || context.effectiveDomain || "",
-                },
-                signals: Array.isArray(sellbirdProfile.signals) ? sellbirdProfile.signals : [],
-                use_ai: false,
-            }).catch(() => null);
-            if (scoutEval?.ok) {
-                sellbirdProfile.sellbirdScout = {
-                    score: scoutEval.score,
-                    angle: scoutEval.angle || "",
-                    reasons: scoutEval.reasons || [],
-                };
+        }
+        if (!context.effectiveDomain) {
+            const found = await discoverCompanyWebsite(context).catch((error) => {
+                console.warn("[CompanyResearch] Website discovery failed:", error.message);
+                return null;
+            });
+            if (found) {
+                context.effectiveDomain = found.domain;
+                context.sitePages = found.pages;
+                context.resolutionMethod = found.method;
+                context.siteUnreachable = Boolean(found.siteUnreachable);
             }
-            return sellbirdProfile;
+        }
+        if (context.effectiveDomain) {
+            const resolvedSellbird = await trySellbirdWebsiteResearch(context);
+            if (resolvedSellbird) return resolvedSellbird;
         }
     }
+
     if (tavilyProvider.isTavilyConfigured() && context.effectiveCompany && context.effectiveCompany !== "Unknown organization") {
         try {
             const tavilyResult = await tavilyResearchService.runTavilyCompanyResearch({
@@ -578,18 +608,6 @@ async function researchUncached(context) {
             }
         } catch (error) {
             console.warn("[CompanyResearch] Tavily research fallback:", error.message);
-        }
-    }
-    if (!context.effectiveDomain) {
-        const found = await discoverCompanyWebsite(context).catch((error) => {
-            console.warn("[CompanyResearch] Website discovery failed:", error.message);
-            return null;
-        });
-        if (found) {
-            context.effectiveDomain = found.domain;
-            context.sitePages = found.pages;
-            context.resolutionMethod = found.method;
-            context.siteUnreachable = Boolean(found.siteUnreachable);
         }
     }
     const grounded = await researchGrounded(context);

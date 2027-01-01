@@ -28,7 +28,9 @@ export const CACHE_KEYS = Object.freeze({
     RATE: (name) => `rate:${name}`,
 });
 
-export const RESEARCH_CACHE_SCHEMA = 3;
+export const RESEARCH_CACHE_SCHEMA = 4;
+
+export const BULLMQ_QUEUE_PREFIX = String(process.env.BULLMQ_PREFIX ?? "").trim() || "nova_q_v2";
 
 export const DEFAULT_JOB_OPTIONS = Object.freeze({
     attempts: 5,

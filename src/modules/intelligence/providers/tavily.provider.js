@@ -34,9 +34,146 @@ const SOURCE_PRIORITY = Object.freeze({
 });
 
 const REGULATORY_HOSTS = /\b(sec\.gov|edgar|mca\.gov|companieshouse\.gov|sedar|asx\.com\.au)\b/i;
-const NEWS_HOSTS = /\b(reuters\.com|bloomberg\.com|wsj\.com|ft\.com|cnbc\.com|techcrunch\.com|forbes\.com|businesswire\.com|prnewswire\.com|economictimes\.indiatimes\.com)\b/i;
+const NEWS_HOSTS = /\b(reuters\.com|bloomberg\.com|wsj\.com|ft\.com|cnbc\.com|techcrunch\.com|forbes\.com|businesswire\.com|prnewswire\.com|economictimes\.indiatimes\.com|moneycontrol\.com|livemint\.com|business-standard\.com)\b/i;
 const INDUSTRY_HOSTS = /\b(g2\.com|gartner\.com|forrester\.com|crunchbase\.com|pitchbook\.com|venturebeat\.com|zdnet\.com|infoq\.com|theverge\.com)\b/i;
 const SOCIAL_NOISE_HOSTS = /\b(facebook\.com|instagram\.com|tiktok\.com|pinterest\.com|youtube\.com|twitter\.com|x\.com)\b/i;
+const NON_OFFICIAL_DIRECTORY_HOSTS = /\b(tavily\.com|linkedin\.com|wikipedia\.org|wikidata\.org|tracxn\.com|mergr\.com|prospeo\.io|zoominfo\.com|apollo\.io|rocketreach\.co|dnb\.com|zaubacorp\.com|tofler\.in|screener\.in|ambitionbox\.com|glassdoor\.com|glassdoor\.co\.in|indeed\.com|naukri\.com|justdial\.com|indiamart\.com|clutch\.co|trustpilot\.com|capterra\.com|unlistedzone\.com|multibagg\.ai|ipopremium\.in|reveliolabs\.com|akta\.pro|cbinsights\.com|owler\.com|signalhire\.com|lusha\.com|leadiq\.com|contactout\.com|indiratrade\.com|datanyze\.com|similarweb\.com|craft\.co|growjo\.com|lead411\.com|adapt\.io|seamless\.ai|kaspr\.io|cognism\.com|6sense\.com|bseindia\.com|nseindia\.com|tickertape\.in|trendlyne\.com|investing\.com|morningstar\.com|yahoo\.com|google\.com|reddit\.com|quora\.com|medium\.com|github\.com)\b/i;
+const DIRECTORY_PROFILE_PATH = /^\/(company|companies|company-profile|company_profile|profiles|organization|organizations|org|stocks|shares|equity|c|d\/companies|directory|vendor|vendors|employer|employers)\//i;
+const GENERIC_COMPANY_WORDS = new Set([
+    "inc", "incorporated", "llc", "ltd", "limited", "pvt", "private", "corp", "corporation", "co", "company",
+    "gmbh", "plc", "llp", "the", "and", "group", "technologies", "technology", "tech", "solutions", "software",
+    "services", "systems", "labs", "global", "india", "international", "enterprises", "industries", "ai",
+]);
+const LEGAL_SUFFIX_WORDS = new Set([
+    "inc", "incorporated", "llc", "ltd", "limited", "pvt", "private", "corp", "corporation", "co", "company",
+    "gmbh", "plc", "llp", "the",
+]);
+const GENERIC_HOST_AFFIXES = new Set([
+    ...GENERIC_COMPANY_WORDS,
+    "system", "service", "solution", "lab", "enterprise", "industry", "app", "apps", "hq", "online", "official",
+]);
+
+function extractRegistrableHostParts(host) {
+    const parts = String(host || "").toLowerCase().replace(/^www\./, "").split(".").filter(Boolean);
+    if (parts.length >= 3 && parts[parts.length - 1].length === 2 && /^(co|com|org|net|ac|gov|edu)$/.test(parts[parts.length - 2])) {
+        return parts.slice(0, -2);
+    }
+    if (parts.length >= 2) {
+        return parts.slice(0, -1);
+    }
+    return parts;
+}
+
+function tokenMatchesTitleWord(token, titleWords) {
+    if (titleWords.has(token)) return true;
+    if (token.length < 5) return false;
+    for (const w of titleWords) {
+        if (w.startsWith(token) && w.length <= token.length + 3) return true;
+    }
+    return false;
+}
+
+function tokenMatchesHost(token, hostJoined, hostSegments) {
+    if (!token || !hostJoined) return false;
+    if (hostJoined === token || hostSegments.includes(token)) return true;
+    if (token.length <= 2) return false;
+    if (hostJoined.startsWith(token)) return true;
+    if (token.length >= 5 && hostJoined.endsWith(token)) return true;
+    return token.length >= 5 && hostJoined.includes(token);
+}
+
+export function pickOfficialDomainFromCandidates(company, candidates = []) {
+    const rawWords = String(company || "")
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 2);
+    const filtered = rawWords.filter((w) => !GENERIC_COMPANY_WORDS.has(w));
+    const tokens = filtered.length ? filtered : rawWords;
+    if (!tokens.length) return "";
+
+    const allowedAffixes = new Set([...GENERIC_HOST_AFFIXES, ...rawWords]);
+    const fullJoined = tokens.join("");
+    const coreWords = rawWords.filter((w) => !LEGAL_SUFFIX_WORDS.has(w));
+    const initialsSet = new Set(
+        [tokens, coreWords]
+            .filter((arr) => arr.length >= 2)
+            .map((arr) => arr.map((t) => t[0]).join(""))
+            .filter((ini) => ini.length >= 3)
+    );
+    const eligible = [];
+
+    for (const c of candidates) {
+        if (!c?.url) continue;
+        const type = classifySourceType(c.url, "");
+        if (type === "wikipedia" || type === "news" || type === "industry_publication" || type === "regulatory_filing") {
+            continue;
+        }
+        try {
+            const parsed = new URL(c.url);
+            const host = parsed.hostname.toLowerCase().replace(/^www\./, "");
+            if (!host || isUnsafeHost(host) || SOCIAL_NOISE_HOSTS.test(host) || NON_OFFICIAL_DIRECTORY_HOSTS.test(host)) {
+                continue;
+            }
+            if (/\.pdf$/i.test(parsed.pathname)) continue;
+            if (DIRECTORY_PROFILE_PATH.test(parsed.pathname)) continue;
+
+            const hostLabels = extractRegistrableHostParts(host);
+            const hostSegments = hostLabels.flatMap((part) => part.split(/[^a-z0-9]+/)).filter(Boolean);
+            const hostJoined = hostSegments.join("");
+            if (!hostJoined) continue;
+
+            const titleWords = new Set(String(c.title || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean));
+            const matchedHostTokens = tokens.filter((t) => tokenMatchesHost(t, hostJoined, hostSegments));
+            const matchedTitleTokens = tokens.filter((t) => tokenMatchesTitleWord(t, titleWords));
+            const titleMatchesAll = matchedTitleTokens.length === tokens.length;
+            const titleMatchesBrand = matchedTitleTokens.length > 0;
+
+            const exactHostMatch = fullJoined.length >= 2 && hostJoined === fullJoined;
+            let completeHostMatch = exactHostMatch;
+            if (!completeHostMatch) {
+                if (tokens.length === 1) {
+                    const only = tokens[0];
+                    const segmentAffixOnly = hostSegments.includes(only)
+                        && hostSegments.every((seg) => seg === only || allowedAffixes.has(seg));
+                    const prefixRemainder = only.length >= 3 && hostJoined.startsWith(only) ? hostJoined.slice(only.length) : "";
+                    const suffixRemainder = only.length >= 5 && hostJoined.endsWith(only) ? hostJoined.slice(0, -only.length) : "";
+                    const joinedAffixOnly = (Boolean(prefixRemainder) && allowedAffixes.has(prefixRemainder))
+                        || (Boolean(suffixRemainder) && allowedAffixes.has(suffixRemainder));
+                    completeHostMatch = segmentAffixOnly || joinedAffixOnly;
+                } else {
+                    completeHostMatch = (fullJoined.length >= 4 && hostJoined.includes(fullJoined))
+                        || matchedHostTokens.length === tokens.length;
+                }
+            }
+
+            const initialsMatch = [...initialsSet].some((ini) => hostJoined === ini || hostSegments.includes(ini));
+            const strongPartialHostMatch = !completeHostMatch && matchedHostTokens.length > 0 && (
+                tokens.length === 1
+                    ? (tokens[0].length >= 5 && titleMatchesAll)
+                    : (matchedHostTokens.length >= 2 || titleMatchesAll)
+            );
+
+            const hostMatchesBrand = completeHostMatch || initialsMatch || strongPartialHostMatch;
+            const isRootPage = parsed.pathname === "/" || parsed.pathname === "" || /^\/(en(-us|-in)?|about(-us)?|who-we-are|home)\/?$/i.test(parsed.pathname);
+
+            if (!hostMatchesBrand && !(isRootPage && titleMatchesAll && tokens.some((t) => t.length >= 4))) continue;
+
+            const matchRatio = matchedHostTokens.length / tokens.length;
+            const rankScore =
+                (exactHostMatch ? 220 : 0)
+                + (completeHostMatch ? 160 : (initialsMatch ? 95 : (hostMatchesBrand ? 80 + matchRatio * 40 : 0)))
+                + (titleMatchesAll ? 40 : (titleMatchesBrand ? 15 : 0))
+                + (isRootPage ? 20 : 0)
+                + Number(c.score || 0) * 10;
+            eligible.push({ host, rankScore });
+        } catch {
+            continue;
+        }
+    }
+    if (!eligible.length) return "";
+    eligible.sort((a, b) => b.rankScore - a.rankScore);
+    return eligible[0].host;
+}
 
 export function tavilyConfig() {
     const cfg = env.tavily || {};
@@ -262,15 +399,7 @@ export async function gatherCompanyEvidence({ company, domain = "" }, options = 
 
     let resolvedDomain = normalizeDomainHost(domain);
     if (!resolvedDomain) {
-        const topOfficial = candidates.find((c) => {
-            const type = classifySourceType(c.url, "");
-            return type !== "wikipedia" && type !== "news" && type !== "industry_publication" && type !== "regulatory_filing";
-        });
-        if (topOfficial) {
-            try {
-                resolvedDomain = new URL(topOfficial.url).hostname.toLowerCase().replace(/^www\./, "");
-            } catch { }
-        }
+        resolvedDomain = pickOfficialDomainFromCandidates(company, candidates);
     }
 
     const withRawCount = candidates.slice(0, 6).filter((c) => String(c.raw_content || "").trim().length > 200).length;
@@ -312,12 +441,25 @@ export async function gatherCompanyEvidence({ company, domain = "" }, options = 
     };
 }
 
+export async function resolveOfficialDomain(company, options = {}) {
+    const cleanName = String(company || "").replace(/[.,;]+$/g, "").trim();
+    if (!cleanName || !isTavilyConfigured()) return "";
+    const results = await tavilySearch(`${cleanName} official website`, {
+        ...options,
+        maxResults: 8,
+        includeRawContent: false,
+    }).catch(() => []);
+    return pickOfficialDomainFromCandidates(cleanName, results);
+}
+
 export const tavilyProvider = {
     tavilyConfig,
     isTavilyConfigured,
     buildCompanyQueries,
     classifySourceType,
+    pickOfficialDomainFromCandidates,
     tavilySearch,
     tavilyExtract,
     gatherCompanyEvidence,
+    resolveOfficialDomain,
 };

@@ -94,10 +94,33 @@ def _supports_isolation_flags(exe: str) -> bool:
 
 def _extract_json_block(text: str) -> str:
     raw = str(text or "").strip()
+    if not raw:
+        return ""
     if raw.startswith("```"):
         m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw, re.IGNORECASE)
         if m:
             raw = m.group(1).strip()
+        else:
+            raw = re.sub(r"^```(?:json)?\s*", "", raw, flags=re.IGNORECASE)
+            raw = re.sub(r"\s*```$", "", raw).strip()
+    try:
+        json.loads(raw)
+        return raw
+    except Exception:
+        pass
+    first_obj = raw.find("{")
+    last_obj = raw.rfind("}")
+    if first_obj != -1 and last_obj > first_obj:
+        candidate = raw[first_obj : last_obj + 1].strip()
+        try:
+            json.loads(candidate)
+            return candidate
+        except Exception:
+            return candidate
+    first_arr = raw.find("[")
+    last_arr = raw.rfind("]")
+    if first_arr != -1 and last_arr > first_arr:
+        return raw[first_arr : last_arr + 1].strip()
     return raw
 
 
@@ -162,6 +185,7 @@ class SellbirdRuntime:
         *,
         model: str = "",
         timeout: float = 90.0,
+        max_tokens: int = 4096,
     ) -> Dict[str, Any]:
         api_key = self.settings.anthropic_api_key
         if not api_key:
@@ -174,7 +198,7 @@ class SellbirdRuntime:
         chosen_model = self._resolve_anthropic_model(model)
         payload: Dict[str, Any] = {
             "model": chosen_model,
-            "max_tokens": 2048,
+            "max_tokens": max(512, int(max_tokens or 4096)),
             "temperature": 0.2,
             "messages": [{"role": "user", "content": (user_prompt or "Continue.").strip()}],
         }

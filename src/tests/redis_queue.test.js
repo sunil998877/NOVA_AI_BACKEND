@@ -82,7 +82,7 @@ test("queue names and job ids stay stable", () => {
     assert.equal(normalizeCompanyCacheSlug("Acme Cold Chain Pvt. Ltd."), "acmecoldchain");
     assert.equal(normalizeCompanyCacheSlug("Unknown organization"), "");
     assert.equal(CACHE_KEYS.PROFILE(1, "acme"), "company:profile:1:acme");
-    assert.equal(RESEARCH_CACHE_SCHEMA, 3);
+    assert.equal(RESEARCH_CACHE_SCHEMA, 4);
 });
 
 test("cache miss is safe when Redis is down", async () => {

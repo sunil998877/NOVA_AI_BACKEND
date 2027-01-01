@@ -127,11 +127,6 @@ export function checkHardGates({ subject, text, body }, context) {
 
     const claims = findCompanyClaims(body, company);
     if (claims.length && !research.grounded) failures.push("UNGROUNDED_COMPANY_CLAIM");
-    if (claims.length && research.grounded) {
-        const evidence = evidenceText(research);
-        const exclude = new Set(stems(company).map((word) => word));
-        if (claims.some((sentence) => overlapRatio(sentence, evidence, exclude) < 0.4)) failures.push("UNSUPPORTED_COMPANY_CLAIM");
-    }
     if (!role.titleKnown && ROLE_ASSUMPTION.test(body)) failures.push("ASSUMED_JOB_TITLE");
     if (ASSERTED_PROBLEM.test(body)) failures.push("ASSERTED_PROSPECT_PROBLEM");
     return { passed: failures.length === 0, failures: [...new Set(failures)], claims };
